@@ -34,6 +34,13 @@ enum HandsFreeSupport {
         cursorWakeURL.absoluteString
     }
 
+    /// A customized Shortcut can include the phrase it recognizes, since macOS sends only the action URL.
+    static func configuredWakePhrase(in url: URL) -> String? {
+        guard isCursorWakeURL(url) else { return nil }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first(where: { $0.name == "phrase" })?.value
+    }
+
     /// Returns true if the URL targets the public cursor hands-free action (`<scheme>://wake/cursor`).
     static func isCursorWakeURL(_ url: URL) -> Bool {
         guard url.host?.lowercased() == "wake" else { return false }

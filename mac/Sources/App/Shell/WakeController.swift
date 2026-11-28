@@ -139,7 +139,7 @@ final class WakeController {
     func handle(_ url: URL) {
         guard url.host == "wake" else { return }
         if HandsFreeSupport.isCursorWakeURL(url) {
-            startAtCurrentCursor(source: "url")
+            startAtCurrentCursor(source: "url", wakePhrase: HandsFreeSupport.configuredWakePhrase(in: url))
             return
         }
         guard Self.isFeatureVisible(configURL: configURL), Self.enabled else {
@@ -158,7 +158,7 @@ final class WakeController {
     /// Starts dictation directly at the user's current cursor with no personal targets or app switching.
     /// Stops automatically on silence (or when triggered again); spoken "Send by voice" phrases are
     /// stripped and Enter is pressed only in allowed chat apps via `DictationEngine.prepareDelivery`.
-    func startAtCurrentCursor(source: String = "url") {
+    func startAtCurrentCursor(source: String = "url", wakePhrase: String? = nil) {
         HandsFreeCursorBridge.shared.recordTrigger(source: source)
         if engine.isHandsFreeActive {
             finish(submit: false, reason: "retrigger")
@@ -174,7 +174,7 @@ final class WakeController {
         finishing = false
         let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let expectedBundle = (frontBundle == Bundle.main.bundleIdentifier) ? nil : frontBundle
-        guard engine.beginHandsFree(mode: .bilingual, expectedBundleID: expectedBundle, cursorOnly: true) else {
+        guard engine.beginHandsFree(mode: .bilingual, expectedBundleID: expectedBundle, cursorOnly: true, wakePhrase: wakePhrase) else {
             cursorMode = false
             let perms = PermissionMonitor.read(previous: nil)
             if !perms.allGranted {

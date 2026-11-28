@@ -100,7 +100,7 @@ public final class DictationEngine: DictationEngineProtocol {
         /// Hands-free (wake phrase) dictation: press Return after a confirmed paste.
         var submit = false
         /// True for public Vocal Shortcuts cursor-only hands-free (uses standard paste + Send by voice safety list).
-        var cursorHandsFree = false
+        let cursorWakePhrase: CursorWakePhrase?
         /// Ephemeral AX screen terms captured at turn start (never logged).
         var screenTerms: [String] = []
         /// True when this turn runs 100% locally (Free Local Mode, zero external APIs).
@@ -110,9 +110,9 @@ public final class DictationEngine: DictationEngineProtocol {
         /// Benchmark only: receives the stripped result instead of delivery.
         var sink: ((String, Double, Bool) -> Void)?
         init(id: String, mode: DictationMode, origin: Origin, target: Paster.Target, pressAt: Double, beganAt: Double = uptime(),
-             screenTerms: [String] = [], localMode: Bool = false, cursorHandsFree: Bool = false) {
+             screenTerms: [String] = [], localMode: Bool = false, cursorWakePhrase: CursorWakePhrase? = nil) {
             self.id = id; self.mode = mode; self.origin = origin; self.target = target; self.pressAt = pressAt; self.beganAt = beganAt
-            self.screenTerms = screenTerms; self.localMode = localMode; self.cursorHandsFree = cursorHandsFree
+            self.screenTerms = screenTerms; self.localMode = localMode; self.cursorWakePhrase = cursorWakePhrase
         }
     }
 
@@ -125,7 +125,7 @@ public final class DictationEngine: DictationEngineProtocol {
         let target: Paster.Target
         let released: Double
         let submit: Bool
-        let cursorHandsFree: Bool
+        let cursorWakePhrase: CursorWakePhrase?
         let screenTerms: [String]
         let localAudio: Data
         let sink: ((String, Double, Bool) -> Void)?
@@ -580,17 +580,16 @@ public final class DictationEngine: DictationEngineProtocol {
     /// paste (or press Return) into whatever app the user switched to.
     /// `cursorOnly`: true for public Vocal Shortcuts hands-free at the current cursor (uses standard
     /// safe paste + Send by voice / AutoEnterPolicy rather than private target refocusing).
-    @discardableResult public func beginHandsFree(mode: DictationMode, expectedBundleID: String? = nil, cursorOnly: Bool = false) -> Bool {
+    @discardableResult public func beginHandsFree(mode: DictationMode, expectedBundleID: String? = nil,
+                                                  cursorOnly: Bool = false, wakePhrase: String? = nil) -> Bool {
         if let expectedBundleID, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != expectedBundleID {
             Log.engine.notice("handsfree_refused_focus_changed"); return false
         }
+        guard canStart else { return false }
         if !cursorOnly && !handsFreePromptHint.isEmpty { pipeline?.turnPromptSuffix = handsFreePromptHint }
-        begin(mode: mode, origin: .handsFree, pressAt: uptime())
-        if active?.origin == .handsFree {
-            active?.cursorHandsFree = cursorOnly
-        } else {
-            pipeline?.turnPromptSuffix = ""
-        }
+        let cursorWakePhrase = cursorOnly ? CursorWakePhrase(custom: wakePhrase) : nil
+        begin(mode: mode, origin: .handsFree, pressAt: uptime(), cursorWakePhrase: cursorWakePhrase)
+        if active?.origin != .handsFree { pipeline?.turnPromptSuffix = "" }
         return active?.origin == .handsFree
     }
 
@@ -1019,7 +1018,7 @@ public final class DictationEngine: DictationEngineProtocol {
     func releaseForTesting() { release() }
     func cancelForTesting() { cancelActive(dismissed: false, reason: "test") }
 
-    private func begin(mode: DictationMode, origin: Origin, pressAt: Double) {
+    private func begin(mode: DictationMode, origin: Origin, pressAt: Double, cursorWakePhrase: CursorWakePhrase? = nil) {
         if let a = active, a.origin == .recovery { preemptRecovery(a) }
         guard canStart, let pipeline, let configuration else { return }
         let generation = lifecycle.generation
@@ -1034,16 +1033,21 @@ public final class DictationEngine: DictationEngineProtocol {
         let target = fixtureTarget ?? paster.captureTarget()
         let isLocal = configuration.localDictationEnabled
         let useScreenContext = configuration.useScreenContext
-        do { try recovery.begin(id: id, mode: mode, appName: target.app?.localizedName, bundleID: target.bundleID) }
-        catch { mic.endStreaming(keepAlive: 0); fail(.server("local_storage_unavailable")); return }
+        do {
+            try recovery.begin(id: id, mode: mode, appName: target.app?.localizedName,
+                               bundleID: target.bundleID, cursorWakePhrase: cursorWakePhrase)
+        } catch { mic.endStreaming(keepAlive: 0); fail(.server("local_storage_unavailable")); return }
         onRecordingNotice?(nil)
         active = Active(id: id, mode: mode, origin: origin, target: target, pressAt: pressAt, beganAt: beganAt,
-                        screenTerms: [], localMode: isLocal)
+                        screenTerms: [], localMode: isLocal, cursorWakePhrase: cursorWakePhrase)
         if !isLocal {
             pipeline.prepare(id: id, mode: mode, app: target.bundleID, screenTerms: [])
         }
         let once = Once()
-        let since = Self.preRollStart(pressAt: pressAt, lead: configuration.prerollLeadSeconds, endCueAudibleUntil: endCueAudibleUntil)
+        // The OS invokes the cursor shortcut after recognizing the wake phrase. Retain buffered
+        // audio since that invocation, without the hotkey's lead-in or a fixed post-trigger delay.
+        let since = cursorWakePhrase != nil ? pressAt :
+            Self.preRollStart(pressAt: pressAt, lead: configuration.prerollLeadSeconds, endCueAudibleUntil: endCueAudibleUntil)
         let journal = recovery
         let handsFreeTap = origin == .handsFree ? onHandsFreeAudio : nil
         mic.beginStreaming(since: since, maxPreRoll: configuration.prerollMaxSeconds) { [weak self] data in
@@ -1142,7 +1146,7 @@ public final class DictationEngine: DictationEngineProtocol {
         if configuration?.localDictationEnabled == true {
             let turn = LocalPendingTurn(
                 id: id, mode: r.mode, origin: origin, target: target, released: uptime(),
-                submit: false, cursorHandsFree: false, screenTerms: [], localAudio: pcm, sink: nil
+                submit: false, cursorWakePhrase: r.cursorWakePhrase, screenTerms: [], localAudio: pcm, sink: nil
             )
             onRecordingNotice?(.retrying)
             enqueueLocalTurn(turn)
@@ -1150,7 +1154,7 @@ public final class DictationEngine: DictationEngineProtocol {
             return
         }
         guard let pipeline else { return }
-        active = Active(id: id, mode: r.mode, origin: origin, target: target, pressAt: uptime())
+        active = Active(id: id, mode: r.mode, origin: origin, target: target, pressAt: uptime(), cursorWakePhrase: r.cursorWakePhrase)
         onRecordingNotice?(.retrying)
         state = .processing(r.mode)
         await pipeline.start(id: id, mode: r.mode, app: r.bundleID)
@@ -1269,7 +1273,7 @@ public final class DictationEngine: DictationEngineProtocol {
                     target: current.target,
                     released: releasedAt,
                     submit: current.submit,
-                    cursorHandsFree: current.cursorHandsFree,
+                    cursorWakePhrase: current.cursorWakePhrase,
                     screenTerms: current.screenTerms,
                     localAudio: pcm,
                     sink: current.sink
@@ -1335,7 +1339,15 @@ public final class DictationEngine: DictationEngineProtocol {
         do {
             let raw = try await transcriber.transcribe(pcm24kMono: turn.localAudio, mode: turn.mode, promptTerms: promptTerms)
             guard !Task.isCancelled else { return }
-            let cleaned = localDictionary.apply(to: raw)
+            let spokenText = turn.cursorWakePhrase?.strip(from: raw) ?? raw
+            if spokenText.isEmpty && spokenText != raw {
+                try? recovery.checkpoint(turn.id, complete: true)
+                try? recovery.retireCompleted(turn.id)
+                onRecordingNotice?(nil)
+                if !userRecordingNext() && localQueue.isEmpty { state = .idle }
+                return
+            }
+            let cleaned = localDictionary.apply(to: spokenText)
             guard !cleaned.isEmpty else {
                 if audioBytes >= Self.substantialAudioBytes {
                     try? recovery.checkpoint(turn.id, error: "local_empty_transcript")
@@ -1356,10 +1368,10 @@ public final class DictationEngine: DictationEngineProtocol {
             try? recovery.checkpoint(turn.id, final: cleaned, complete: false)
             completeAudio[turn.id] = true
             onDiagnostic?(DiagnosticEvent("dictation_success", turnID: turn.id, durationMS: audioSeconds * 1000, latencyMS: latencyMs))
-            recent.record(id: turn.id, transcript: raw, output: cleaned, mode: turn.mode, app: turn.target.bundleID)
+            recent.record(id: turn.id, transcript: spokenText, output: cleaned, mode: turn.mode, app: turn.target.bundleID)
             lastResult = cleaned
             onRecordingNotice?(nil)
-            let isTargetHandsFree = turn.origin == .handsFree && !turn.cursorHandsFree
+            let isTargetHandsFree = turn.origin == .handsFree && turn.cursorWakePhrase == nil
             let submit = (turn.submit || (isTargetHandsFree && EndPhrase.endsWithPhrase(cleaned))) && (!isTargetHandsFree || handsFreeSubmitAllowed)
             if let sink = turn.sink {
                 sink(EndPhrase.strip(cleaned), latencyMs, submit)
@@ -1371,6 +1383,7 @@ public final class DictationEngine: DictationEngineProtocol {
             if prepared.triggeredByVoiceCommand && prepared.text.isEmpty {
                 try? recovery.checkpoint(turn.id, complete: true)
                 try? recovery.retireCompleted(turn.id)
+                completeAudio[turn.id] = nil
                 if !userRecordingNext() && localQueue.isEmpty { state = .idle }
                 Log.engine.info("send_by_voice_empty_after_strip")
                 return
@@ -1468,26 +1481,31 @@ public final class DictationEngine: DictationEngineProtocol {
             active?.started = true
             onRecordingNotice?(.recordingLocally)
             Log.engine.error("dictation_recoverable code=\(code, privacy: .public)")
-        case .result(let id, let text, let stats):
+        case .result(let id, let raw, let stats):
             guard let a = active, a.id == id else { return }
             try? recovery.seal(id)
+            let text = a.cursorWakePhrase?.strip(from: raw) ?? raw
+            let wakeOnly = text.isEmpty && text != raw
             onDiagnostic?(DiagnosticEvent("dictation_success", turnID: id, durationMS: stats.audioSeconds * 1000, latencyMS: stats.releaseToReadyMs))
-            completeAudio[id] = stats.audioComplete
-            do { try recovery.checkpoint(id, final: text, complete: false) }
-            catch { paster.copyToClipboard(text); Log.engine.error("dictation_final_save_failed") }
+            if !wakeOnly {
+                completeAudio[id] = stats.audioComplete
+                do { try recovery.checkpoint(id, final: text, complete: false) }
+                catch { paster.copyToClipboard(text); Log.engine.error("dictation_final_save_failed") }
+                lastResult = text
+            }
             active = nil
-            lastResult = text
             // The final transcript ending in an end phrase also means "send" (the on-device listener can miss it).
-            let isTargetHandsFree = a.origin == .handsFree && !a.cursorHandsFree
+            let isTargetHandsFree = a.origin == .handsFree && a.cursorWakePhrase == nil
             let submit = (a.submit || (isTargetHandsFree && EndPhrase.endsWithPhrase(text))) && (!isTargetHandsFree || handsFreeSubmitAllowed)
             if let sink = a.sink { sink(EndPhrase.strip(text), stats.releaseToReadyMs, submit); state = .idle; return }
             let prepared = prepareDelivery(raw: text, mode: a.mode, bundleID: a.target.bundleID,
                                            isHandsFree: isTargetHandsFree, isRecovery: a.origin == .recovery)
-            if prepared.triggeredByVoiceCommand && prepared.text.isEmpty {
+            if wakeOnly || (prepared.triggeredByVoiceCommand && prepared.text.isEmpty) {
                 try? recovery.checkpoint(id, complete: true)
                 try? recovery.retireCompleted(id)
+                completeAudio[id] = nil
                 state = .idle
-                Log.engine.info("send_by_voice_empty_after_strip")
+                if !wakeOnly { Log.engine.info("send_by_voice_empty_after_strip") }
             } else {
                 let deliverText = prepared.triggeredByVoiceCommand ? prepared.text : text
                 if prepared.triggeredByVoiceCommand { lastResult = deliverText }
@@ -1534,7 +1552,7 @@ public final class DictationEngine: DictationEngineProtocol {
                             target: current.target,
                             released: uptime(),
                             submit: current.submit,
-                            cursorHandsFree: current.cursorHandsFree,
+                            cursorWakePhrase: current.cursorWakePhrase,
                             screenTerms: current.screenTerms,
                             localAudio: pcm,
                             sink: current.sink
