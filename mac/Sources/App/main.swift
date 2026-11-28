@@ -149,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         engine.onStateChange = { [weak self] state in
             self?.render(state)
             self?.syncRuntimeActivityAndUpdates()
+            HandsFreeCursorBridge.shared.syncEngineState(state)
         }
         engine.onSubscriptionFallbackToLocal = { [weak self] in
             guard let self else { return }
@@ -159,8 +160,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         _ = wake // installs the hands-free audio tap before any wake URL arrives
         HandsFreeCursorBridge.shared.onTrigger = { [weak self] source in
-            guard let self, !self.meetingCaptureActive, !self.endingSession else { return }
+            guard let self, !self.meetingCaptureActive, !self.endingSession else {
+                HandsFreeCursorBridge.shared.reportFailure(L("handsfree.test.errorBusy"))
+                return
+            }
             self.wake?.startAtCurrentCursor(source: source)
+        }
+        HandsFreeCursorBridge.shared.onStop = { [weak self] in
+            self?.wake?.stopCursorIfActive()
         }
         AnonymousStats.shared.recordFirstLaunchIfNeeded(localMode: effectiveLocalDictation)
         engine.onRecordingNotice = { [weak self] notice in
@@ -176,7 +183,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             self?.hud.setRecordingNotice(text)
         }
-        engine.onLevel = { [weak self] level in Task { @MainActor in self?.lastLevel = level } }
+        engine.onLevel = { [weak self] level in
+            Task { @MainActor in
+                self?.lastLevel = level
+                if HandsFreeCursorBridge.shared.isTestArmed {
+                    HandsFreeCursorBridge.shared.liveLevel = level
+                }
+            }
+        }
         hud.levelProvider = { [weak self] in self?.lastLevel ?? 0 }
         hud.onPaste = { [weak self] in self?.engine.pasteLastResult() }
         hud.onDiscard = { [weak self] in self?.hud.show(.hidden) }
@@ -320,13 +334,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// Open at login (on by default), via the system's login-items service — no LaunchAgent.
+    /// Guarded by `LoginItemPolicy` so Debug/test/QA/worktree builds can never register.
     func updateLoginItem() {
-        let service = SMAppService.mainApp
-        do {
-            if Prefs.openAtLogin, service.status != .enabled { try service.register() }
-            if !Prefs.openAtLogin, service.status == .enabled { try service.unregister() }
-        } catch { NSLog("login item: \(error.localizedDescription)") }
-        NSLog("login item status=%ld", service.status.rawValue) // 1 = enabled, 2 = requires approval
+        _ = LoginItemPolicy.apply(wantsEnabled: Prefs.openAtLogin)
     }
 
     // MARK: engine

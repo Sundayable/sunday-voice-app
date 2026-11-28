@@ -18,6 +18,23 @@
         }
       }
     },
+    "Sunday Voice: Start Dictation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice: Start Dictation"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice: 받아쓰기 시작"
+          }
+        }
+      }
+    },
     "app.name": {
       "extractionState": "manual",
       "localizations": {
@@ -31,6 +48,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@"
+          }
+        }
+      }
+    },
+    "badge.advancedOptional": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced · Optional"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "고급 · 선택 사항"
           }
         }
       }
@@ -1239,6 +1273,40 @@
         }
       }
     },
+    "handsfree.addShortcutButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Shortcut"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축어 추가"
+          }
+        }
+      }
+    },
+    "handsfree.advancedNote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Holding your shortcut key or mouse button + Send by voice is the fastest, most reliable everyday path. Set up Vocal Shortcuts only if you want hands-free voice activation too."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축키나 마우스 버튼 + 말로 전송하기가 가장 빠르고 안정적인 기본 방식이에요. 키를 누르지 않고 말로만 시작하고 싶을 때만 아래 3단계를 설정해 보세요."
+          }
+        }
+      }
+    },
     "handsfree.copyURL": {
       "extractionState": "manual",
       "localizations": {
@@ -1262,13 +1330,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Optional: pair macOS Vocal Shortcuts (\"Hey Sunday\" / \"헤이 선데이\") with Send by voice on Apple Silicon Macs."
+            "value": "Keys/mouse + Send by voice already works right away. Later, you can optionally pair Apple Vocal Shortcuts in Settings."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "선택 사항: Apple Silicon Mac에서 macOS 음성 단축어(\"Hey Sunday\" / \"헤이 선데이\")를 연결해 손대지 않고 받아쓰기를 시작해 보세요."
+            "value": "단축키·마우스 + 말로 전송하기는 지금 바로 쓸 수 있어요. 필요할 때만 설정에서 Apple 음성 단축어를 추가로 연결해 보세요."
           }
         }
       }
@@ -1279,13 +1347,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Set up"
+            "value": "View guide"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "설정하기"
+            "value": "설정 보기"
           }
         }
       }
@@ -1296,13 +1364,30 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hands-free start with your voice"
+            "value": "Hands-free voice start (Advanced · Optional)"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "음성으로 바로 시작·전송"
+            "value": "음성으로 시작·전송 (고급 · 선택 사항)"
+          }
+        }
+      }
+    },
+    "handsfree.openKeysLink": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review shortcut keys & Send by voice →"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축키·말로 전송하기 설정 보기 →"
           }
         }
       }
@@ -1409,19 +1494,53 @@
         }
       }
     },
+    "handsfree.shortcutAdded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added to Shortcuts"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축어 추가됨"
+          }
+        }
+      }
+    },
+    "handsfree.shortcutOpenError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open the bundled shortcut file. You can still copy the URL action under Troubleshooting below."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축어 파일을 열지 못했어요. 아래 '막히면?'에서 URL 동작을 복사해 직접 추가할 수 있어요."
+          }
+        }
+      }
+    },
     "handsfree.step1.body": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Click \"Open Vocal Shortcuts\" above (or open System Settings → Accessibility → Speech → Vocal Shortcuts) and click Set Up."
+            "value": "Apple Vocal Shortcuts only lists items saved in your Shortcuts app. Click \"Add Shortcut\" below, then click \"Add Shortcut\" once in the window that opens."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "위 \"음성 단축어 열기\" 버튼을 누르거나 시스템 설정 → 손쉬운 사용 → 말하기 → 음성 단축어에서 설정을 시작해 주세요."
+            "value": "Apple 음성 단축어는 macOS 단축어 앱에 등록된 항목만 표시해요. 아래 \"단축어 추가\" 버튼을 누른 뒤 열리는 창에서 \"단축어 추가\"를 한 번만 눌러 주세요."
           }
         }
       }
@@ -1432,13 +1551,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open Accessibility → Vocal Shortcuts"
+            "value": "Add the ready-made Shortcut (1 click)"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "손쉬운 사용 → 음성 단축어 열기"
+            "value": "준비된 단축어 추가하기 (1클릭)"
           }
         }
       }
@@ -1449,13 +1568,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pick \"Start Dictation\" under Sunday Voice. If it does not appear yet, create a Shortcut with \"Open URLs\" using the link below and pick that Shortcut."
+            "value": "Click \"Open Vocal Shortcuts\" below, click \"Add Shortcut…\" (or \"Set Up…\"), scroll to Shortcuts, select \"%@\", and click Continue."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sunday Voice의 \"받아쓰기 시작\" 동작을 선택해 주세요. 목록에 보이지 않으면 단축어 앱에서 아래 주소로 \"URL 열기\" 단축어를 만들어 연결할 수 있어요."
+            "value": "아래 \"음성 단축어 열기\" 버튼을 누르고 \"단축어 추가…\"(처음이면 \"설정…\")를 클릭해 주세요. 단축어 목록에서 \"%@\"을 선택하고 계속을 누르면 돼요."
           }
         }
       }
@@ -1466,13 +1585,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose Start Dictation (or URL action)"
+            "value": "Pick it in System Settings → Vocal Shortcuts"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "\"받아쓰기 시작\" 동작 선택 (또는 URL 단축어)"
+            "value": "음성 단축어에서 방금 추가한 단축어 선택하기"
           }
         }
       }
@@ -1483,13 +1602,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Say \"Hey Sunday\" or \"헤이 선데이\" clearly three times. macOS trains and detects the phrase entirely on this Mac."
+            "value": "Type or say \"Hey Sunday\" or \"헤이 선데이\" clearly three times. macOS learns and detects the phrase entirely on this Mac."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "\"Hey Sunday\" 또는 \"헤이 선데이\"를 또렷하게 세 번 말해 주세요. macOS가 이 Mac 안에서만 온디바이스로 학습하고 감지해요."
+            "value": "\"헤이 선데이\" 또는 \"Hey Sunday\"처럼 짧고 또렷한 문구를 세 번 말해 주세요. macOS가 이 Mac 안에서만 온디바이스로 학습하고 감지해요."
           }
         }
       }
@@ -1500,13 +1619,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Record your wake phrase 3 times"
+            "value": "Say your wake phrase 3 times"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "호출 문구를 3번 말해 등록하기"
+            "value": "호출 문구 3번 말해 등록하기"
           }
         }
       }
@@ -1551,13 +1670,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Set up with Apple Vocal Shortcuts"
+            "value": "3-step setup with Apple Vocal Shortcuts"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apple 음성 단축어 설정 방법"
+            "value": "Apple 음성 단축어 3단계 설정"
           }
         }
       }
@@ -1568,13 +1687,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Start dictation at your current cursor with Apple Vocal Shortcuts, then finish with a send phrase — no keys needed."
+            "value": "Optional hands-free setup for Apple Silicon Macs (macOS 15+): pair Apple Vocal Shortcuts with Send by voice."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apple 음성 단축어로 현재 커서에서 바로 받아쓰기를 시작하고, 끝맺음 말로 전송까지 손을 대지 않고 마칠 수 있어요."
+            "value": "Apple Silicon Mac(macOS 15+)용 선택형 고급 기능이에요. Apple 음성 단축어와 말로 전송하기를 연결해 손대지 않고 시작·전송할 수 있어요."
           }
         }
       }
@@ -1585,13 +1704,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Say your Vocal Shortcut phrase now, or click \"Test it\" below to verify cursor dictation right inside this box."
+            "value": "Say your Vocal Shortcut phrase right now, or click \"Test now\" below to check dictation straight into this box."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "등록한 음성 단축어 문구를 말해 보거나, 아래 \"테스트하기\" 버튼을 눌러 이 상자에 바로 받아써지는지 확인해 보세요."
+            "value": "방금 등록한 호출 문구를 말해 보거나, 아래 \"바로 테스트하기\" 버튼을 눌러 이 상자에 바로 받아써지는지 확인해 보세요."
           }
         }
       }
@@ -1602,13 +1721,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Test it"
+            "value": "Test now"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "테스트하기"
+            "value": "바로 테스트하기"
           }
         }
       }
@@ -1630,6 +1749,108 @@
         }
       }
     },
+    "handsfree.test.errorBusy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another dictation or meeting recording is currently active. Try again once it finishes."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 받아쓰기나 회의 녹음이 진행 중이에요. 끝난 뒤 다시 테스트해 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.test.errorPermissions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grant Microphone and Accessibility permissions first before testing."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테스트하려면 먼저 마이크와 손쉬운 사용 권한을 허용해 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.test.failedBadge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check needed"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "확인 필요"
+          }
+        }
+      }
+    },
+    "handsfree.test.listeningBadge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listening"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "듣는 중"
+          }
+        }
+      }
+    },
+    "handsfree.test.listeningHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listening… speak a short sentence, then pause 2 seconds."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "듣고 있어요… 짧은 문장을 말한 뒤 2초 정도 멈춰 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.test.passedBadge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passed"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테스트 통과"
+          }
+        }
+      }
+    },
     "handsfree.test.placeholder": {
       "extractionState": "manual",
       "localizations": {
@@ -1643,6 +1864,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "여기에 테스트 받아쓰기 결과가 나타나요…"
+          }
+        }
+      }
+    },
+    "handsfree.test.processing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribing your test speech…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테스트 음성을 글자로 바꾸는 중이에요…"
+          }
+        }
+      }
+    },
+    "handsfree.test.processingBadge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribing"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변환 중"
           }
         }
       }
@@ -1664,19 +1919,53 @@
         }
       }
     },
+    "handsfree.test.stopButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "중지"
+          }
+        }
+      }
+    },
+    "handsfree.test.successNote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It works! Place your cursor in any app and say your phrase to dictate hands-free."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잘 작동해요! 이제 어떤 앱에서나 커서를 두고 호출 문구를 말하면 바로 받아쓸 수 있어요."
+          }
+        }
+      }
+    },
     "handsfree.test.title": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Test it"
+            "value": "Step 4 · Test it"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "테스트하기"
+            "value": "4단계 · 테스트하기"
           }
         }
       }
@@ -1711,6 +2000,176 @@
           "stringUnit": {
             "state": "translated",
             "value": "음성으로 시작·전송"
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.a1": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Vocal Shortcuts only lists items inside the Shortcuts app. Click \"Add Shortcut\" in Step 1 first, confirm in Shortcuts, then reopen \"Add Shortcut…\" in System Settings."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 음성 단축어는 macOS 단축어 앱에 추가된 항목만 보여 줘요. 먼저 1단계 \"단축어 추가\"를 눌러 추가한 뒤 시스템 설정에서 \"단축어 추가…\"를 다시 열어 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.a2": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check that the top Vocal Shortcuts toggle in System Settings is ON and your active Mac microphone is selected. If it still misses, delete the phrase and record it 3 times at your normal distance."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 설정 → 음성 단축어 상단 스위치가 켜져 있는지와 Mac 기본 마이크 입력을 확인해 주세요. 그래도 인식이 약하면 문구를 지우고 평소 거리에서 3번 다시 등록해 보세요."
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.a3": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On the very first run, macOS Shortcuts may ask to allow opening Sunday Voice — click \"Always Allow\". Also verify Microphone + Accessibility permissions (and local model download in Free Local Mode)."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "처음 실행할 때 macOS 단축어가 Sunday Voice 실행 허용을 물을 수 있어요. 이때 \"항상 허용\"을 눌러 주세요. 마이크·손쉬운 사용 권한과 무료 로컬 모드 모델 다운로드 여부도 함께 확인해 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.a4": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasting without Enter is the safe default. Finish your sentence with a Send by voice phrase (\"send it\", \"입력완료\", \"보내기\") in a chat app to send automatically — email and document apps stay blocked."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실수 전송을 막기 위해 붙여넣기만 하는 것이 기본값이에요. 채팅 앱에서 문장 끝에 \"입력완료\"·\"보내기\"·\"send it\"을 붙이면 Enter까지 자동으로 눌려요(이메일·문서 앱은 항상 차단)."
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.manualURLTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual fallback: create a Shortcut with \"Open URLs\" using this link"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수동 방법: 단축어 앱에서 \"URL 열기\" 동작에 아래 주소를 붙여넣기"
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.q1": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Sunday Voice doesn't show up in Vocal Shortcuts"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. 음성 단축어 목록에 Sunday Voice가 안 보여요"
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.q2": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. Saying \"Hey Sunday\" / \"헤이 선데이\" does nothing"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. 호출 문구를 말해도 반응이 없어요"
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.q3": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. It triggers, or prompts once, but no text lands"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. 호출은 됐는데 글자가 안 들어가거나 허용 팝업이 떠요"
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.q4": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. It pastes text but doesn't press Enter automatically"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. 글자는 들어가는데 전송(Enter)은 안 눌려요"
+          }
+        }
+      }
+    },
+    "handsfree.troubleshoot.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stuck? Troubleshooting"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "막히면? 해결 방법"
           }
         }
       }

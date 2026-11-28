@@ -589,7 +589,7 @@ private struct GeneralPane: View {
                     VStack(alignment: .leading, spacing: 12) {
                         SettingsToggleRow(title: L("settings.openAtLogin"), isOn: $openAtLogin) { on in
                             Prefs.openAtLogin = on
-                            try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+                            _ = LoginItemPolicy.apply(wantsEnabled: on)
                         }
                         SettingsToggleRow(title: L("settings.sounds"), isOn: $sounds) { on in
                             Prefs.soundsEnabled = on; onSoundsChange(on)

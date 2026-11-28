@@ -67,7 +67,7 @@ struct KeyChip: View {
 
 /// Mode availability badge shared across Keys, General, Voice, Words, Account, and Meetings.
 struct ModeBadge: View {
-    enum Kind { case freeAndPro, proCloudOnly, proOnly, proComingSoon }
+    enum Kind { case freeAndPro, proCloudOnly, proOnly, proComingSoon, advancedOptional }
     let kind: Kind
     @Environment(\.colorScheme) private var scheme
 
@@ -77,6 +77,7 @@ struct ModeBadge: View {
         case .proCloudOnly: return L("badge.proCloudOnly")
         case .proOnly: return L("badge.proOnly")
         case .proComingSoon: return L("badge.proComingSoon")
+        case .advancedOptional: return L("badge.advancedOptional")
         }
     }
 
@@ -89,7 +90,7 @@ struct ModeBadge: View {
                 .font(Theme.label(9.5))
         }
         .padding(.horizontal, 7).padding(.vertical, 3)
-        .foregroundStyle(kind == .freeAndPro ? Theme.approval : (kind == .proOnly ? Theme.text(scheme) : Theme.muted(scheme)))
+        .foregroundStyle(kind == .freeAndPro ? Theme.approval : (kind == .proOnly || kind == .advancedOptional ? Theme.text(scheme) : Theme.muted(scheme)))
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.well(scheme)))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(
             kind == .freeAndPro ? Theme.approval.opacity(0.45) : (kind == .proOnly ? Theme.structure(scheme).opacity(0.45) : Theme.rule(scheme)), lineWidth: 1))

@@ -2,3 +2,10 @@
 // Unit tests inject XCTest into the app; hardened runtime's library validation blocks that.
 // Release (the only thing ever distributed) keeps hardened runtime on.
 ENABLE_HARDENED_RUNTIME = NO
+
+// Debug / local test / QA builds NEVER use the production bundle ID or URL schemes so they
+// cannot collide with /Applications/Sunday Voice.app in LaunchServices, TCC, UserDefaults,
+// or SMAppService login items.
+PRODUCT_BUNDLE_IDENTIFIER = $(SV_BASE_BUNDLE_ID).dev
+APP_URL_SCHEME = $(SV_BASE_URL_SCHEME).dev
+GOOGLE_CALENDAR_URL_SCHEME = $(SV_BASE_URL_SCHEME).dev-gcal
