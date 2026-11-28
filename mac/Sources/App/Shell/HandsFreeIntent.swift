@@ -44,8 +44,7 @@ enum HandsFreeSupport {
     /// Returns true if the URL targets the public cursor hands-free action (`<scheme>://wake/cursor`).
     static func isCursorWakeURL(_ url: URL) -> Bool {
         guard url.host?.lowercased() == "wake" else { return false }
-        let slug = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return slug == "cursor"
+        return url.path.lowercased() == "/cursor"
     }
 }
 
@@ -96,6 +95,26 @@ enum HandsFreeShortcutInstaller {
         }
     }
 
+    static func openInstalledDefaultEditor() {
+        Task { @MainActor in
+            let names = await installedNames()
+            let preferred = preferredShortcutName()
+            let installed = ([preferred] + knownShortcutNames).first { expected in
+                names.contains { $0.precomposedStringWithCanonicalMapping == expected.precomposedStringWithCanonicalMapping }
+            }
+            if let installed { openEditor(named: installed) }
+        }
+    }
+
+    static func openEditor(named name: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+        process.arguments = ["view", name]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+    }
+
     /// Pure parser for `/usr/bin/shortcuts list` stdout.
     static func matchesInstalledShortcutList(_ output: String) -> Bool {
         let lines = output
@@ -116,6 +135,10 @@ enum HandsFreeShortcutInstaller {
 
     /// Checks off-main-thread whether the ready-made Sunday Voice shortcut is already added to macOS Shortcuts.
     static func checkInstalled() async -> Bool {
+        matchesInstalledShortcutList(await installedNames().joined(separator: "\n"))
+    }
+
+    private static func installedNames() async -> [String] {
         await Task.detached(priority: .utility) {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
@@ -127,10 +150,10 @@ enum HandsFreeShortcutInstaller {
                 try proc.run()
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
-                guard proc.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return false }
-                return Self.matchesInstalledShortcutList(text)
+                guard proc.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return [] }
+                return text.split(whereSeparator: \.isNewline).map(String.init)
             } catch {
-                return false
+                return []
             }
         }.value
     }
@@ -161,10 +184,17 @@ final class HandsFreeCursorBridge: ObservableObject {
     /// Wired by `AppDelegate` to start/stop cursor dictation on the live `WakeController`.
     var onTrigger: ((String) -> Void)?
     var onStop: (() -> Void)?
+    var onTestCommand: ((HandsFreeCommand) -> Void)?
 
     func trigger(source: String) {
         recordTrigger(source: source)
         onTrigger?(source)
+    }
+
+    func test(_ command: HandsFreeCommand) {
+        resetTest()
+        isTestArmed = true
+        onTestCommand?(command)
     }
 
     func stopIfActive() {

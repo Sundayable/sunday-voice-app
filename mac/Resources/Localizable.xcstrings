@@ -1290,6 +1290,342 @@
         }
       }
     },
+    "handsfree.command.add": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New voice command"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 음성 명령"
+          }
+        }
+      }
+    },
+    "handsfree.command.app": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An app"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "특정 앱"
+          }
+        }
+      }
+    },
+    "handsfree.command.approval": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Shortcuts, click Run once. If asked to allow opening Sunday Voice, choose Always Allow. Then return to your text field and say the wake phrase."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축어에서 실행을 한 번 클릭하세요. Sunday Voice 열기 허용을 물으면 항상 허용을 선택하세요. 그다음 입력란으로 돌아가 호출 문구를 말해 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.command.choose": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose app…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 선택…"
+          }
+        }
+      }
+    },
+    "handsfree.command.conflict": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A voice command already uses this wake phrase."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 호출 문구는 이미 사용 중입니다."
+          }
+        }
+      }
+    },
+    "handsfree.command.cursor": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current cursor"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 커서"
+          }
+        }
+      }
+    },
+    "handsfree.command.defaultEnd": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End word for Hey Sunday"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hey Sunday 종료어"
+          }
+        }
+      }
+    },
+    "handsfree.command.defaultHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After the end word, Return is pressed only in supported apps."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "종료어를 말하면 지원하는 앱에서만 Return 키가 입력됩니다."
+          }
+        }
+      }
+    },
+    "handsfree.command.end": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End word"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "종료어"
+          }
+        }
+      }
+    },
+    "handsfree.command.error": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't create the shortcut. Try again."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축어를 만들지 못했습니다. 다시 시도해 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.command.guide": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select %@ in Vocal Shortcuts and say the wake phrase three times."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 단축어에서 %@을(를) 선택하고 호출 문구를 세 번 말해 주세요."
+          }
+        }
+      }
+    },
+    "handsfree.command.link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A chat or link"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 또는 링크"
+          }
+        }
+      }
+    },
+    "handsfree.command.linkField": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat or app link"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 또는 앱 링크"
+          }
+        }
+      }
+    },
+    "handsfree.command.openShortcut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Shortcuts"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축어에서 열기"
+          }
+        }
+      }
+    },
+    "handsfree.command.shortcutName": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice %@"
+          }
+        }
+      }
+    },
+    "handsfree.command.suggestion": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick voice note"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빠른 음성 메모"
+          }
+        }
+      }
+    },
+    "handsfree.command.target": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대상"
+          }
+        }
+      }
+    },
+    "handsfree.command.testSafe": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test records into this preview without sending to the target app."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테스트 녹음은 이 미리 보기에만 입력되며 대상 앱으로 전송되지 않습니다."
+          }
+        }
+      }
+    },
+    "handsfree.command.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice commands"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 명령"
+          }
+        }
+      }
+    },
+    "handsfree.command.trigger": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wake phrase"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호출 문구"
+          }
+        }
+      }
+    },
+    "handsfree.command.unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't open the selected target."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 대상을 열 수 없습니다."
+          }
+        }
+      }
+    },
     "handsfree.advancedNote": {
       "extractionState": "manual",
       "localizations": {

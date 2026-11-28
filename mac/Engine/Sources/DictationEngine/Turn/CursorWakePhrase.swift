@@ -6,10 +6,13 @@ struct CursorWakePhrase: Codable, Equatable, Sendable {
     private static let separators = #"\s,.!?…:;，。！？：；、—–\-"#
 
     let custom: String?
+    let endWord: String?
 
-    init(custom: String? = nil) {
+    init(custom: String? = nil, endWord: String? = nil) {
         let phrase = custom?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.custom = !phrase.isEmpty && phrase.count <= 120 ? phrase : nil
+        let end = endWord?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.endWord = !end.isEmpty && end.count <= 120 ? end : nil
     }
 
     func strip(from text: String) -> String {

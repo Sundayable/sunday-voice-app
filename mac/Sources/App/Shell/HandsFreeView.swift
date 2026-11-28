@@ -64,6 +64,8 @@ struct HandsFreePane: View {
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.well(scheme)))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.rule(scheme), lineWidth: 1))
 
+            HandsFreeCommandsView()
+
             // 3-step guided setup with real KO/EN screenshots
             Card(highlighted: true) {
                 VStack(alignment: .leading, spacing: 16) {
@@ -93,6 +95,15 @@ struct HandsFreePane: View {
                                 .font(Theme.text(11.5)).foregroundStyle(.red)
                                 .padding(.leading, 34)
                         }
+                        Button(L("handsfree.command.openShortcut")) {
+                            HandsFreeShortcutInstaller.openInstalledDefaultEditor()
+                        }
+                        .buttonStyle(GhostButton())
+                        .padding(.leading, 34)
+                        .disabled(!bridge.isShortcutInstalled)
+                        Text(verbatim: L("handsfree.command.approval"))
+                            .font(Theme.text(12)).foregroundStyle(Theme.muted(scheme))
+                            .padding(.leading, 34)
                         HandsFreeGuideImage(step: 1)
                             .padding(.leading, 34)
                     }
