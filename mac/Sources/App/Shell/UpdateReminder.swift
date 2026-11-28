@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import OSLog
 import Sparkle
 import UserNotifications
@@ -38,22 +39,57 @@ enum RuntimeActivityMarker {
     }
 }
 
-/// Gentle update reminders + recording/transcription deferral for a menu-bar app (Sparkle).
+/// Gentle update reminders + silent background auto-install + recording/transcription deferral for a menu-bar app (Sparkle).
 /// Never checks in the background, pops an update dialog, or relaunches the app while a meeting
-/// recording, offline meeting transcription, or dictation is active. Postponed relaunches run once idle.
+/// recording, offline meeting transcription, or dictation is active. Postponed or staged silent installs run once idle
+/// (or on next quit/relaunch).
 @MainActor
 final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate, UNUserNotificationCenterDelegate {
     static let notificationID = "sunday-voice-update-available"
+    static let lastLaunchedVersionKey = "lastLaunchedAppVersion"
+    static let lastLaunchedBuildKey = "lastLaunchedAppBuild"
     private let log = Logger(subsystem: "ca.sundayable.sunday-voice", category: "updates")
 
-    /// Version offered by a scheduled check and not yet attended to (drives the menu item).
+    /// Default system idle duration before silently installing a downloaded background update on a long-running menu-bar app.
+    static var defaultIdleInstallThreshold: TimeInterval {
+        #if DEBUG
+        if let env = ProcessInfo.processInfo.environment["SV_TEST_IDLE_INSTALL_SECONDS"], let v = Double(env), v >= 0 {
+            return v
+        }
+        if let pref = UserDefaults.standard.object(forKey: "SVTestIdleInstallSeconds") as? Double, pref >= 0 {
+            return pref
+        }
+        #endif
+        return 300
+    }
+
+    /// Version offered by a scheduled check or staged for silent install (drives the menu item).
     private(set) var availableVersion: String? { didSet { onChange?(availableVersion) } }
     /// Version whose Sparkle relaunch was postponed because a recording or transcription was active.
     private(set) var deferredRelaunchVersion: String?
     private var deferredInstallHandler: (() -> Void)?
+    /// Version already downloaded in the background and staged to install silently on quit or once idle.
+    private(set) var stagedAutoInstallVersion: String?
+    private var stagedInstallReply: ((SPUUserUpdateChoice) -> Void)?
+    private var automaticDownloadInFlight = false
+    private var reconnectingToInstaller = false
+    private var resolvingStagedInstall = false
+    private var idleInstallTimer: Timer?
+
     var onChange: ((String?) -> Void)?
+    var reconnectToInstaller: () -> Void = {}
     /// True while a meeting recording, meeting transcription, or dictation is in progress.
     var isBusy: () -> Bool = { false }
+    /// True while an interactive Sunday Voice window (Settings, Onboarding, Vocabulary, Bug Report) is open.
+    var hasVisibleWindow: () -> Bool = { false }
+    /// True when automatic background install is enabled (respects Settings toggle / `SUAutomaticallyUpdate`).
+    var isAutoInstallEnabled: () -> Bool = { Prefs.automaticallyInstallUpdates }
+    /// Seconds since last keyboard/mouse activity on this Mac (injectable for tests).
+    var systemIdleSeconds: () -> TimeInterval = {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+    }
+    var idleInstallThreshold: TimeInterval = UpdateReminder.defaultIdleInstallThreshold
+    var idleCheckInterval: TimeInterval = 30
     /// Brings Sparkle's update window into focus (`checkForUpdates`).
     var showUpdate: () -> Void = {}
     /// Posts the notification; replaced in tests.
@@ -61,14 +97,183 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
 
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 
+    #if DEBUG
+    nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
+        if let env = ProcessInfo.processInfo.environment["SV_TEST_APPCAST_URL"], !env.isEmpty { return env }
+        if let pref = UserDefaults.standard.string(forKey: "SVTestAppcastURL"), !pref.isEmpty { return pref }
+        return nil
+    }
+    #endif
+
+    // MARK: post-update "What's new" detection
+
+    /// Detects whether this launch is a newer build than the previous launch so the app can show a small
+    /// "Updated · See what's new" note. Never fires on brand-new installs, same-version relaunches, or downgrades.
+    static func detectJustUpdated(
+        currentVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        currentBuild: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+        onboardingCompleted: Bool = Prefs.onboardingCompleted,
+        defaults: UserDefaults = .standard
+    ) -> String? {
+        guard !currentVersion.isEmpty else { return nil }
+        let prevVersion = defaults.string(forKey: lastLaunchedVersionKey)
+        let prevBuild = defaults.string(forKey: lastLaunchedBuildKey)
+        defaults.set(currentVersion, forKey: lastLaunchedVersionKey)
+        defaults.set(currentBuild, forKey: lastLaunchedBuildKey)
+
+        guard let prevVersion else {
+            // Existing user upgrading from a pre-0.3.35 release that had not yet persisted `lastLaunchedAppVersion`.
+            if onboardingCompleted && defaults.bool(forKey: "SUHasLaunchedBefore") {
+                return currentVersion
+            }
+            return nil
+        }
+
+        if let curNum = Int(currentBuild), let prevNum = Int(prevBuild ?? "") {
+            return curNum > prevNum ? currentVersion : nil
+        }
+        return currentVersion != prevVersion ? currentVersion : nil
+    }
+
+    static func whatsNewURL(version: String) -> URL {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, let url = URL(string: "https://github.com/Sundayable/sunday-voice-app/releases/tag/v\(trimmed)") {
+            return url
+        }
+        return URL(string: "https://github.com/Sundayable/sunday-voice-app/releases")!
+    }
+
+    // MARK: SPUUpdaterDelegate
+
     nonisolated func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         // Explicit user-initiated "Check for Updates…" is allowed; scheduled background checks defer while busy.
         guard updateCheck != .updates else { return }
-        let busy = MainActor.assumeIsolated { self.isBusy() }
-        if busy {
-            log.notice("sparkle_check_deferred reason=active_recording_or_transcription")
-            throw UpdateDeferralError.busy
+        try MainActor.assumeIsolated {
+            if self.isBusy() && !self.reconnectingToInstaller {
+                self.log.notice("sparkle_check_deferred reason=active_recording_or_transcription")
+                throw UpdateDeferralError.busy
+            }
+            if updateCheck == .updatesInBackground && !self.reconnectingToInstaller {
+                self.automaticDownloadInFlight = self.isAutoInstallEnabled()
+            }
         }
+    }
+
+    nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        let version = item.displayVersionString
+        MainActor.assumeIsolated { self.stageSilentInstall(version: version) }
+        // End the automatic cycle so the next driver can reconnect to the existing installer.
+        // Only the user driver can send Sparkle an explicit .skip choice to cancel installation on quit.
+        return false
+    }
+
+    nonisolated func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        MainActor.assumeIsolated { self.finishUpdateCycle(error: error) }
+    }
+
+    func stageSilentInstall(version: String) {
+        stagedAutoInstallVersion = version
+        availableVersion = version
+        log.notice("sparkle_auto_install_staged version=\(version, privacy: .public)")
+    }
+
+    func finishUpdateCycle(error: Error?) {
+        automaticDownloadInFlight = false
+        if resolvingStagedInstall {
+            resolvingStagedInstall = false
+            if error == nil {
+                stagedAutoInstallVersion = nil
+                clear()
+            }
+            return
+        }
+        if reconnectingToInstaller {
+            reconnectingToInstaller = false
+            // A completed reconnection without an installing item means there is no staged installer.
+            if error == nil {
+                stagedAutoInstallVersion = nil
+                clear()
+            }
+            return
+        }
+        reconnectIfNeeded()
+    }
+
+    func reconnectIfNeeded() {
+        guard stagedAutoInstallVersion != nil, stagedInstallReply == nil,
+              !reconnectingToInstaller, !resolvingStagedInstall else { return }
+        reconnectingToInstaller = true
+        reconnectToInstaller()
+    }
+
+    /// Handles only the installer left behind by Sparkle's previous automatic download.
+    func takeOverStagedInstall(version: String, reply: @escaping (SPUUserUpdateChoice) -> Void) -> Bool {
+        guard reconnectingToInstaller || stagedAutoInstallVersion == version else { return false }
+        reconnectingToInstaller = false
+        stagedInstallReply = reply
+        if !cancelStagedInstallIfDisabled(), !flushStagedAutoInstallIfIdle() {
+            startIdleInstallTimer()
+        }
+        return true
+    }
+
+    @discardableResult
+    func cancelStagedInstallIfDisabled() -> Bool {
+        guard !isAutoInstallEnabled() else { return false }
+        return resolveStagedInstall(.skip)
+    }
+
+    private func startIdleInstallTimer() {
+        idleInstallTimer?.invalidate()
+        let interval = max(1, min(idleCheckInterval, max(1, idleInstallThreshold / 2)))
+        idleInstallTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if !self.cancelStagedInstallIfDisabled() {
+                    self.flushStagedAutoInstallIfIdle()
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func flushStagedAutoInstallIfIdle() -> Bool {
+        guard isAutoInstallEnabled(), !isBusy(), !hasVisibleWindow(), systemIdleSeconds() >= idleInstallThreshold else {
+            return false
+        }
+        return resolveStagedInstall(.install)
+    }
+
+    @discardableResult
+    func installStagedUpdateNow() -> Bool {
+        guard !isBusy(), isAutoInstallEnabled() else { return false }
+        return resolveStagedInstall(.install)
+    }
+
+    private func resolveStagedInstall(_ choice: SPUUserUpdateChoice) -> Bool {
+        guard let reply = stagedInstallReply else { return false }
+        stagedInstallReply = nil
+        resolvingStagedInstall = true
+        idleInstallTimer?.invalidate()
+        idleInstallTimer = nil
+        log.notice("sparkle_staged_install_choice choice=\(choice.rawValue)")
+        reply(choice)
+        return true
+    }
+
+    /// Suppress any fresh update UI opened only because a staged installer disappeared before reconnection.
+    func shouldDismissUnexpectedUpdate() -> Bool { reconnectingToInstaller }
+
+    /// Wait for Sparkle to finish processing an opt-out before letting a normal quit trigger the installer.
+    func canTerminate(updater: SPUUpdater?) async -> Bool {
+        guard !isAutoInstallEnabled() else { return true }
+        for _ in 0..<50 {
+            cancelStagedInstallIfDisabled()
+            if stagedAutoInstallVersion == nil && !automaticDownloadInFlight { return true }
+            if updater?.sessionInProgress != true { reconnectIfNeeded() }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
     }
 
     nonisolated func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
@@ -87,17 +292,22 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         return true
     }
 
-    /// Invokes a postponed Sparkle install/relaunch as soon as recording and transcription return to idle.
+    /// Invokes a postponed Sparkle install/relaunch (or staged idle update) as soon as recording and transcription return to idle.
     @discardableResult
     func flushDeferredRelaunchIfIdle() -> Bool {
-        guard !isBusy(), let handler = deferredInstallHandler else { return false }
-        let version = deferredRelaunchVersion ?? "unknown"
-        deferredInstallHandler = nil
-        deferredRelaunchVersion = nil
-        log.notice("sparkle_relaunch_resumed version=\(version, privacy: .public)")
-        handler()
-        return true
+        guard !isBusy() else { return false }
+        if let handler = deferredInstallHandler {
+            let version = deferredRelaunchVersion ?? "unknown"
+            deferredInstallHandler = nil
+            deferredRelaunchVersion = nil
+            log.notice("sparkle_relaunch_resumed version=\(version, privacy: .public)")
+            handler()
+            return true
+        }
+        return flushStagedAutoInstallIfIdle()
     }
+
+    // MARK: SPUStandardUserDriverDelegate
 
     nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool {
         let busy = MainActor.assumeIsolated { self.isBusy() }
@@ -124,6 +334,7 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     }
 
     func clear() {
+        guard stagedAutoInstallVersion == nil else { return }
         availableVersion = nil
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.notificationID])
     }
@@ -149,5 +360,46 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
+    }
+}
+
+/// Uses the standard Sparkle UI unless Sunday Voice is reconnecting to an automatic installer.
+@MainActor
+final class SundayVoiceUpdateDriver: SPUStandardUserDriver {
+    private let reminder: UpdateReminder
+    private var handlingStagedInstall = false
+
+    init(reminder: UpdateReminder) {
+        self.reminder = reminder
+        super.init(hostBundle: .main, delegate: reminder)
+    }
+
+    override func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState,
+                                  reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        if state.stage == .installing, reminder.takeOverStagedInstall(version: item.displayVersionString, reply: reply) {
+            handlingStagedInstall = true
+        } else if reminder.shouldDismissUnexpectedUpdate() {
+            reply(.dismiss)
+        } else {
+            super.showUpdateFound(with: item, state: state, reply: reply)
+        }
+    }
+
+    override func showInstallingUpdate(withApplicationTerminated terminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
+        guard !handlingStagedInstall else { return }
+        super.showInstallingUpdate(withApplicationTerminated: terminated, retryTerminatingApplication: retryTerminatingApplication)
+    }
+
+    override func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
+        if handlingStagedInstall {
+            acknowledgement()
+        } else {
+            super.showUpdateInstalledAndRelaunched(relaunched, acknowledgement: acknowledgement)
+        }
+    }
+
+    override func dismissUpdateInstallation() {
+        handlingStagedInstall = false
+        super.dismissUpdateInstallation()
     }
 }

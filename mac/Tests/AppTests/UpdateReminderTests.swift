@@ -1,8 +1,12 @@
+import AppKit
+import Sparkle
 import XCTest
 @testable import Sunday_Voice
 
 /// Scheduled update found while the user works: remind (menu item + notification), never pop a
 /// window; right after launch/idle Sparkle shows its own window and we only add the menu item.
+/// When automatic background updates are enabled (default for new installs), updates download
+/// silently and install on next quit/relaunch or once idle, never interrupting recording/transcription/dictation.
 @MainActor
 final class UpdateReminderTests: XCTestCase {
     func testBackgroundUpdateGetsNotificationAndMenuItem() {
@@ -33,13 +37,20 @@ final class UpdateReminderTests: XCTestCase {
 
     func testReminderStringsAreLocalizedWithVersion() {
         XCTAssertTrue(L("menu.updateAvailable", "0.2.12").contains("0.2.12"))
+        XCTAssertTrue(L("menu.updateReady", "0.3.35").contains("0.3.35"))
+        XCTAssertTrue(L("menu.updatedWhatsNew", "0.3.35").contains("0.3.35"))
+        XCTAssertTrue(L("hud.updated", "0.3.35").contains("0.3.35"))
+        XCTAssertFalse(L("hud.button.whatsNew").isEmpty)
+        XCTAssertFalse(L("settings.autoUpdate.title").isEmpty)
+        XCTAssertFalse(L("settings.autoUpdate.body").isEmpty)
         let title = L("update.available.title", AppIdentity.name, "0.2.12")
         XCTAssertTrue(title.hasPrefix(AppIdentity.name) && title.contains("0.2.12"))
     }
 
-    func testHourlyScheduledChecks() {
+    func testAutomaticChecksAndSilentDownloadDefaultsInInfoPlist() {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "SUScheduledCheckInterval") as? Int, 3600)
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool, true)
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "SUAutomaticallyUpdate") as? Bool, true)
     }
 
     func testSparkleRelaunchDefersWhileBusyAndResumesOnceIdle() {
@@ -61,6 +72,203 @@ final class UpdateReminderTests: XCTestCase {
         XCTAssertTrue(installed)
         XCTAssertNil(reminder.deferredRelaunchVersion)
         XCTAssertFalse(reminder.flushDeferredRelaunchIfIdle(), "Deferred handler runs once only")
+    }
+
+    func testStagedSilentInstallRespectsBusyWindowAutoToggleAndIdleThreshold() {
+        let reminder = UpdateReminder()
+        var busy = true
+        var windowVisible = true
+        var autoEnabled = true
+        var idleSeconds: TimeInterval = 10
+        var installedCount = 0
+
+        reminder.isBusy = { busy }
+        reminder.hasVisibleWindow = { windowVisible }
+        reminder.isAutoInstallEnabled = { autoEnabled }
+        reminder.systemIdleSeconds = { idleSeconds }
+        reminder.idleInstallThreshold = 300
+        reminder.idleCheckInterval = 60
+
+        reminder.stageSilentInstall(version: "0.3.35")
+        XCTAssertTrue(reminder.takeOverStagedInstall(version: "0.3.35") { choice in
+            XCTAssertEqual(choice, .install)
+            installedCount += 1
+        })
+        XCTAssertEqual(reminder.stagedAutoInstallVersion, "0.3.35")
+        XCTAssertEqual(reminder.availableVersion, "0.3.35")
+        XCTAssertEqual(installedCount, 0)
+
+        // Manual click while busy must still defer (0.3.31 guard).
+        XCTAssertFalse(reminder.installStagedUpdateNow())
+        XCTAssertEqual(installedCount, 0)
+
+        // Idle time alone must not install while auto-install toggle is OFF.
+        autoEnabled = false
+        busy = false
+        windowVisible = false
+        idleSeconds = 600
+        XCTAssertFalse(reminder.flushStagedAutoInstallIfIdle())
+        XCTAssertEqual(installedCount, 0)
+
+        // Visible window blocks silent relaunch even when auto-install is ON.
+        autoEnabled = true
+        windowVisible = true
+        XCTAssertFalse(reminder.flushStagedAutoInstallIfIdle())
+        XCTAssertEqual(installedCount, 0)
+
+        // Active user (< threshold) blocks silent relaunch.
+        windowVisible = false
+        idleSeconds = 60
+        XCTAssertFalse(reminder.flushStagedAutoInstallIfIdle())
+        XCTAssertEqual(installedCount, 0)
+
+        // All clear + idle >= threshold: silently installs once.
+        idleSeconds = 305
+        XCTAssertTrue(reminder.flushStagedAutoInstallIfIdle())
+        XCTAssertEqual(installedCount, 1)
+        reminder.finishUpdateCycle(error: nil)
+        XCTAssertNil(reminder.stagedAutoInstallVersion)
+        XCTAssertFalse(reminder.flushStagedAutoInstallIfIdle())
+    }
+
+    func testInstallStagedUpdateNowRunsImmediatelyWhenIdle() {
+        let reminder = UpdateReminder()
+        reminder.isBusy = { false }
+        reminder.isAutoInstallEnabled = { true }
+        reminder.systemIdleSeconds = { 0 }
+        reminder.idleInstallThreshold = 300
+        var installed = false
+
+        reminder.stageSilentInstall(version: "0.3.35")
+        XCTAssertTrue(reminder.takeOverStagedInstall(version: "0.3.35") { choice in
+            XCTAssertEqual(choice, .install)
+            installed = true
+        })
+        XCTAssertFalse(installed)
+        XCTAssertTrue(reminder.installStagedUpdateNow())
+        XCTAssertTrue(installed)
+        reminder.finishUpdateCycle(error: nil)
+        XCTAssertNil(reminder.stagedAutoInstallVersion)
+    }
+
+    func testTurningOffAutomaticUpdatesCancelsInstallerBeforeQuit() async {
+        let reminder = UpdateReminder()
+        var enabled = true
+        var choices: [SPUUserUpdateChoice] = []
+        var reconnections = 0
+        reminder.isAutoInstallEnabled = { enabled }
+        reminder.isBusy = { true }
+        reminder.reconnectToInstaller = { reconnections += 1 }
+
+        reminder.stageSilentInstall(version: "0.3.35")
+        reminder.finishUpdateCycle(error: nil)
+        XCTAssertEqual(reconnections, 1)
+        XCTAssertTrue(reminder.takeOverStagedInstall(version: "0.3.35") { choices.append($0) })
+        XCTAssertTrue(choices.isEmpty)
+
+        enabled = false
+        XCTAssertTrue(reminder.cancelStagedInstallIfDisabled())
+        XCTAssertEqual(choices, [.skip])
+        XCTAssertEqual(reminder.stagedAutoInstallVersion, "0.3.35", "Keep tracking the installer until Sparkle completes cancellation")
+        XCTAssertFalse(reminder.installStagedUpdateNow())
+
+        reminder.finishUpdateCycle(error: nil)
+        let canQuit = await reminder.canTerminate(updater: nil)
+        XCTAssertTrue(canQuit)
+        XCTAssertNil(reminder.stagedAutoInstallVersion)
+        XCTAssertEqual(choices, [.skip])
+    }
+
+    func testOptingOutDuringDownloadCancelsWhenInstallerBecomesAvailable() {
+        let reminder = UpdateReminder()
+        reminder.isAutoInstallEnabled = { false }
+        var choices: [SPUUserUpdateChoice] = []
+
+        reminder.stageSilentInstall(version: "0.3.35")
+        reminder.finishUpdateCycle(error: nil)
+        XCTAssertTrue(reminder.takeOverStagedInstall(version: "0.3.35") { choices.append($0) })
+        XCTAssertEqual(choices, [.skip])
+    }
+
+    func testAppDelegateDefersUpdatesDuringRecordingTranscriptionAndDictation() {
+        let engine = MockDictationEngine()
+        let app = AppDelegate(engine: engine)
+        app.configureUpdateReminder()
+        let reminder = app.updateReminder
+        reminder.isAutoInstallEnabled = { true }
+        reminder.systemIdleSeconds = { 600 }
+        var choices: [SPUUserUpdateChoice] = []
+
+        app.meetings.applyPreviewState(phase: .recording)
+        reminder.stageSilentInstall(version: "0.3.35")
+        XCTAssertTrue(reminder.takeOverStagedInstall(version: "0.3.35") { choices.append($0) })
+        XCTAssertTrue(reminder.isBusy())
+        XCTAssertFalse(reminder.flushStagedAutoInstallIfIdle())
+
+        app.meetings.applyPreviewState(transcription: .running(progress: 0.5, pending: 1))
+        XCTAssertTrue(reminder.isBusy())
+        XCTAssertFalse(reminder.flushStagedAutoInstallIfIdle())
+
+        app.meetings.applyPreviewState()
+        engine.state = .listening(.bilingual)
+        XCTAssertTrue(reminder.isBusy())
+        XCTAssertFalse(reminder.flushStagedAutoInstallIfIdle())
+
+        engine.state = .idle
+        XCTAssertFalse(reminder.isBusy())
+        XCTAssertTrue(reminder.flushStagedAutoInstallIfIdle())
+        XCTAssertEqual(choices, [.install])
+    }
+
+    func testAppDelegateShowsUpdatedMenuAndHUD() {
+        let app = AppDelegate(engine: MockDictationEngine())
+        app.status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        defer {
+            NSStatusBar.system.removeStatusItem(app.status)
+            app.hud.show(.hidden)
+        }
+
+        app.showUpdatedNotice(version: "0.3.35", onboardingCompleted: true)
+        XCTAssertEqual(app.updatedItem.title, L("menu.updatedWhatsNew", "0.3.35"))
+        XCTAssertFalse(app.updatedItem.isHidden)
+        XCTAssertEqual(app.hud.state, .updated(version: "0.3.35"))
+
+        app.render(.idle)
+        XCTAssertEqual(app.hud.state, .updated(version: "0.3.35"))
+    }
+
+    func testDetectJustUpdatedHandlesFreshInstallUpgradeAndSameVersion() {
+        let suiteName = "sv-update-detect-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Brand-new install: never shows "Updated".
+        XCTAssertNil(UpdateReminder.detectJustUpdated(currentVersion: "0.3.35", currentBuild: "80", onboardingCompleted: false, defaults: defaults))
+        // Same-version relaunch: never shows "Updated".
+        XCTAssertNil(UpdateReminder.detectJustUpdated(currentVersion: "0.3.35", currentBuild: "80", onboardingCompleted: true, defaults: defaults))
+        // Upgrade to newer build: returns new version once.
+        XCTAssertEqual(UpdateReminder.detectJustUpdated(currentVersion: "0.3.36", currentBuild: "81", onboardingCompleted: true, defaults: defaults), "0.3.36")
+        // Next launch on 0.3.36: cleared.
+        XCTAssertNil(UpdateReminder.detectJustUpdated(currentVersion: "0.3.36", currentBuild: "81", onboardingCompleted: true, defaults: defaults))
+        // Downgrade: never shows "Updated".
+        XCTAssertNil(UpdateReminder.detectJustUpdated(currentVersion: "0.3.35", currentBuild: "80", onboardingCompleted: true, defaults: defaults))
+    }
+
+    func testDetectJustUpdatedRecognizesUpgradeFromPre0335Install() {
+        let suiteName = "sv-update-legacy-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set(true, forKey: "SUHasLaunchedBefore")
+        XCTAssertEqual(UpdateReminder.detectJustUpdated(currentVersion: "0.3.35", currentBuild: "80", onboardingCompleted: true, defaults: defaults), "0.3.35")
+        XCTAssertNil(UpdateReminder.detectJustUpdated(currentVersion: "0.3.35", currentBuild: "80", onboardingCompleted: true, defaults: defaults))
+    }
+
+    func testWhatsNewURLTargetsReleaseTag() {
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "0.3.35").absoluteString,
+            "https://github.com/Sundayable/sunday-voice-app/releases/tag/v0.3.35"
+        )
     }
 
     func testRuntimeActivityMarkerWritesAndClearsCleanly() throws {

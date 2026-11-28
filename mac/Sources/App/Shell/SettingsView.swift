@@ -42,15 +42,21 @@ struct SettingsView: View {
     var meetings: MeetingCoordinator? = nil
     var onSignOut: () -> Void
     var onLocalDictationToggled: ((Bool) -> Void)? = nil
+    var autoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates
+    var onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
 
     init(model: OnboardingModel, words: VocabularyModel, pane: Pane = .account,
          meetings: MeetingCoordinator? = nil, navigation: SettingsNavigation? = nil,
-         onSignOut: @escaping () -> Void, onLocalDictationToggled: ((Bool) -> Void)? = nil) {
+         onSignOut: @escaping () -> Void, onLocalDictationToggled: ((Bool) -> Void)? = nil,
+         autoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates,
+         onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil) {
         self.model = model; self.words = words; self.meetings = meetings
         self.navigation = navigation ?? SettingsNavigation(pane: pane)
         self.onSignOut = onSignOut
         self.onLocalDictationToggled = onLocalDictationToggled
+        self.autoInstallUpdates = autoInstallUpdates
+        self.onAutoInstallUpdatesChange = onAutoInstallUpdatesChange
     }
 
     var body: some View {
@@ -110,7 +116,9 @@ struct SettingsView: View {
                                                        },
                                                        localModelReady: model.localModelReady || (model.engine.localTranscriber?.isReady ?? (meetings?.modelReady ?? false)),
                                                        onOpenMeetings: { navigation.pane = .meetings },
-                                                       onClipboardChange: model.engine.updateKeepTranscriptOnClipboard)
+                                                       onClipboardChange: model.engine.updateKeepTranscriptOnClipboard,
+                                                       initialAutoInstallUpdates: autoInstallUpdates,
+                                                       onAutoInstallUpdatesChange: onAutoInstallUpdatesChange)
                             }
                         }
                         .padding(32).frame(maxWidth: .infinity, alignment: .leading)
@@ -466,13 +474,37 @@ private struct GeneralPane: View {
     var localModelReady: Bool
     var onOpenMeetings: () -> Void
     var onClipboardChange: (Bool) -> Void
+    var onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil
     @State private var keepOnClipboard = Prefs.keepTranscriptOnClipboard
     @State private var sounds = Prefs.soundsEnabled
     @State private var recentContext = Prefs.useRecentContext
     @State private var screenContext = Prefs.useScreenContext
     @State private var openAtLogin = Prefs.openAtLogin
+    @State private var autoInstallUpdates: Bool
     @State private var language = UILanguage.choice
     @Environment(\.colorScheme) private var scheme
+
+    init(model: OnboardingModel,
+         onSoundsChange: @escaping (Bool) -> Void,
+         onRecentContextChange: @escaping (Bool) -> Void,
+         onScreenContextChange: @escaping (Bool) -> Void,
+         onLocalDictationChange: @escaping (Bool) -> Void,
+         localModelReady: Bool,
+         onOpenMeetings: @escaping () -> Void,
+         onClipboardChange: @escaping (Bool) -> Void,
+         initialAutoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates,
+         onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil) {
+        self.model = model
+        self.onSoundsChange = onSoundsChange
+        self.onRecentContextChange = onRecentContextChange
+        self.onScreenContextChange = onScreenContextChange
+        self.onLocalDictationChange = onLocalDictationChange
+        self.localModelReady = localModelReady
+        self.onOpenMeetings = onOpenMeetings
+        self.onClipboardChange = onClipboardChange
+        self.onAutoInstallUpdatesChange = onAutoInstallUpdatesChange
+        self._autoInstallUpdates = State(initialValue: initialAutoInstallUpdates)
+    }
 
     private var inLocalMode: Bool { model.effectiveLocalDictation }
     private var modelReady: Bool { localModelReady || model.localModelReady }
@@ -590,6 +622,12 @@ private struct GeneralPane: View {
                         SettingsToggleRow(title: L("settings.openAtLogin"), isOn: $openAtLogin) { on in
                             Prefs.openAtLogin = on
                             _ = LoginItemPolicy.apply(wantsEnabled: on)
+                        }
+                        SettingsToggleRow(title: L("settings.autoUpdate.title"),
+                                          detail: L("settings.autoUpdate.body"),
+                                          isOn: $autoInstallUpdates) { on in
+                            Prefs.automaticallyInstallUpdates = on
+                            onAutoInstallUpdatesChange?(on)
                         }
                         SettingsToggleRow(title: L("settings.sounds"), isOn: $sounds) { on in
                             Prefs.soundsEnabled = on; onSoundsChange(on)
