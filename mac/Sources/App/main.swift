@@ -165,13 +165,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self.buildMenu()
             self.render(self.engine.state)
         }
-        _ = wake // installs the hands-free audio tap before any wake URL arrives
+        wake?.canStartPublicCommand = { [weak self] in
+            guard let self else { return false }
+            return !self.meetingCaptureActive && !self.endingSession
+        }
         HandsFreeCursorBridge.shared.onTrigger = { [weak self] source in
             guard let self, !self.meetingCaptureActive, !self.endingSession else {
                 HandsFreeCursorBridge.shared.reportFailure(L("handsfree.test.errorBusy"))
                 return
             }
-            self.wake?.startAtCurrentCursor(source: source)
+            self.wake?.startPublicCommand(source: source)
+        }
+        HandsFreeCursorBridge.shared.onTestCommand = { [weak self] command in
+            self?.wake?.startPublicCommand(source: "settings_test", command: command)
         }
         HandsFreeCursorBridge.shared.onStop = { [weak self] in
             self?.wake?.stopCursorIfActive()
@@ -1026,7 +1032,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             model.receiveTry(text)
             return true
         }
-        if settingsWindow?.isVisible == true, settingsNavigation.pane == .handsFree, HandsFreeCursorBridge.shared.isTestArmed {
+        if HandsFreeCursorBridge.shared.isTestArmed,
+           (onboardingWindow?.isVisible == true || (settingsWindow?.isVisible == true && settingsNavigation.pane == .handsFree)) {
             HandsFreeCursorBridge.shared.receiveTestText(text)
             return true
         }

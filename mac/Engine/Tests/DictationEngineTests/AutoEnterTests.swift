@@ -102,6 +102,27 @@ final class AutoEnterTests: XCTestCase {
         XCTAssertEqual(returnsSent, 2)
     }
 
+    func testCustomEndWordUsesOnlyThatPhraseAndKeepsAppSafetyRules() {
+        let configuration = EngineConfiguration(apiBaseURL: URL(string: "https://tests.invalid")!, sendByVoiceEnabled: false)
+        let engine = DictationEngine(microphone: MockAutoEnterMic(),
+                                     pipeline: TurnPipeline(socket: FakeSocket(), rewriter: FakeRewriter { text, _ in text }),
+                                     recovery: DictationRecoveryStore(), configuration: configuration)
+        let custom = engine.prepareDelivery(raw: "내일 확인해 줘, 전송 끝.", mode: .bilingual,
+                                            bundleID: "ru.keepcoder.Telegram", isHandsFree: false,
+                                            isRecovery: false, endWord: "전송 끝")
+        XCTAssertEqual(custom.text, "내일 확인해 줘")
+        XCTAssertTrue(custom.autoEnter)
+        let defaultEnd = engine.prepareDelivery(raw: "내일 확인해 줘 입력완료", mode: .bilingual,
+                                                bundleID: "ru.keepcoder.Telegram", isHandsFree: false,
+                                                isRecovery: false, endWord: "전송 끝")
+        XCTAssertFalse(defaultEnd.autoEnter)
+        let blocked = engine.prepareDelivery(raw: "메일 내용 전송 끝", mode: .bilingual,
+                                             bundleID: "com.apple.mail", isHandsFree: false,
+                                             isRecovery: false, endWord: "전송 끝")
+        XCTAssertEqual(blocked.text, "메일 내용 전송 끝")
+        XCTAssertFalse(blocked.autoEnter)
+    }
+
     func testSendByVoiceWorksInLocalAndCloudModesSendsReturnOnceAndRespectsSafetyList() throws {
         for localMode in [true, false] {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("send-by-voice-\(UUID().uuidString)")

@@ -487,18 +487,19 @@ public final class DictationEngine: DictationEngineProtocol {
     /// Applies spoken "Send by voice" detection/stripping (when enabled and allowed for the target app)
     /// and combines it with per-action "Press Enter after pasting" so Return is sent at most once.
     func prepareDelivery(raw: String, mode: DictationMode, bundleID: String?,
-                         isHandsFree: Bool, isRecovery: Bool) -> PreparedDelivery {
+                         isHandsFree: Bool, isRecovery: Bool, endWord: String? = nil) -> PreparedDelivery {
         guard !isHandsFree, !isRecovery else {
             return PreparedDelivery(text: raw, autoEnter: false, triggeredByVoiceCommand: false, allowNonBlockedApps: false)
         }
         guard let config = configuration else {
             return PreparedDelivery(text: raw, autoEnter: false, triggeredByVoiceCommand: false, allowNonBlockedApps: false)
         }
-        if config.sendByVoiceEnabled,
+        if config.sendByVoiceEnabled || endWord != nil,
            AutoEnterPolicy.isAllowed(bundleID: bundleID,
                                      extraAllowedBundleIDs: config.autoEnterExtraBundleIDs,
                                      allowNonBlockedApps: config.sendByVoiceAllApps) {
-            let match = EndPhrase.extractSendCommand(from: raw, phrases: config.sendByVoicePhrases)
+            let phrases = endWord.map { [$0] } ?? config.sendByVoicePhrases
+            let match = EndPhrase.extractSendCommand(from: raw, phrases: phrases)
             if match.matched {
                 // If both Send by voice and Press Enter after pasting are on, autoEnter stays a single true -> Return sent once.
                 return PreparedDelivery(
@@ -581,13 +582,13 @@ public final class DictationEngine: DictationEngineProtocol {
     /// `cursorOnly`: true for public Vocal Shortcuts hands-free at the current cursor (uses standard
     /// safe paste + Send by voice / AutoEnterPolicy rather than private target refocusing).
     @discardableResult public func beginHandsFree(mode: DictationMode, expectedBundleID: String? = nil,
-                                                  cursorOnly: Bool = false, wakePhrase: String? = nil) -> Bool {
+                                                  cursorOnly: Bool = false, wakePhrase: String? = nil, endWord: String? = nil) -> Bool {
         if let expectedBundleID, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != expectedBundleID {
             Log.engine.notice("handsfree_refused_focus_changed"); return false
         }
         guard canStart else { return false }
         if !cursorOnly && !handsFreePromptHint.isEmpty { pipeline?.turnPromptSuffix = handsFreePromptHint }
-        let cursorWakePhrase = cursorOnly ? CursorWakePhrase(custom: wakePhrase) : nil
+        let cursorWakePhrase = cursorOnly ? CursorWakePhrase(custom: wakePhrase, endWord: endWord) : nil
         begin(mode: mode, origin: .handsFree, pressAt: uptime(), cursorWakePhrase: cursorWakePhrase)
         if active?.origin != .handsFree { pipeline?.turnPromptSuffix = "" }
         return active?.origin == .handsFree
@@ -1379,7 +1380,8 @@ public final class DictationEngine: DictationEngineProtocol {
                 return
             }
             let prepared = prepareDelivery(raw: cleaned, mode: turn.mode, bundleID: turn.target.bundleID,
-                                           isHandsFree: isTargetHandsFree, isRecovery: turn.origin == .recovery)
+                                           isHandsFree: isTargetHandsFree, isRecovery: turn.origin == .recovery,
+                                           endWord: turn.cursorWakePhrase?.endWord)
             if prepared.triggeredByVoiceCommand && prepared.text.isEmpty {
                 try? recovery.checkpoint(turn.id, complete: true)
                 try? recovery.retireCompleted(turn.id)
@@ -1499,7 +1501,7 @@ public final class DictationEngine: DictationEngineProtocol {
             let submit = (a.submit || (isTargetHandsFree && EndPhrase.endsWithPhrase(text))) && (!isTargetHandsFree || handsFreeSubmitAllowed)
             if let sink = a.sink { sink(EndPhrase.strip(text), stats.releaseToReadyMs, submit); state = .idle; return }
             let prepared = prepareDelivery(raw: text, mode: a.mode, bundleID: a.target.bundleID,
-                                           isHandsFree: isTargetHandsFree, isRecovery: a.origin == .recovery)
+                                           isHandsFree: isTargetHandsFree, isRecovery: a.origin == .recovery, endWord: a.cursorWakePhrase?.endWord)
             if wakeOnly || (prepared.triggeredByVoiceCommand && prepared.text.isEmpty) {
                 try? recovery.checkpoint(id, complete: true)
                 try? recovery.retireCompleted(id)

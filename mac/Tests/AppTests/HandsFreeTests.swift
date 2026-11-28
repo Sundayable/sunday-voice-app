@@ -65,6 +65,51 @@ final class HandsFreeTests: XCTestCase {
         XCTAssertNil(HandsFreeSupport.configuredWakePhrase(in: other))
     }
 
+    func testCursorRestoresOnlyTransientShortcutFocus() {
+        XCTAssertTrue(WakeController.shouldRestoreCursorApp(frontmost: "com.apple.WorkflowKit.ShortcutsViewService",
+                                                            recentOwnActivation: false, isTest: false))
+        XCTAssertTrue(WakeController.shouldRestoreCursorApp(frontmost: AppIdentity.bundleID,
+                                                            recentOwnActivation: true, isTest: false))
+        XCTAssertFalse(WakeController.shouldRestoreCursorApp(frontmost: "com.example.editor",
+                                                             recentOwnActivation: true, isTest: false))
+        XCTAssertFalse(WakeController.shouldRestoreCursorApp(frontmost: AppIdentity.bundleID,
+                                                             recentOwnActivation: false, isTest: false))
+        XCTAssertFalse(WakeController.shouldRestoreCursorApp(frontmost: AppIdentity.bundleID,
+                                                             recentOwnActivation: true, isTest: true))
+    }
+
+    func testCustomCommandsKeepTargetsLocalAndRoundTrip() throws {
+        let scope = "handsfree-commands-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: scope))
+        defer { defaults.removePersistentDomain(forName: scope) }
+
+        let link = try XCTUnwrap(URL(string: "examplechat://room/private"))
+        let command = try XCTUnwrap(HandsFreeCommand(destination: .link, bundleID: "com.example.chat", link: link,
+                                                     wakePhrase: " Hi there ", endWord: " Finish now "))
+        XCTAssertEqual(command.wakePhrase, "Hi there")
+        XCTAssertEqual(command.endWord, "Finish now")
+        XCTAssertEqual(HandsFreeCommand.id(in: command.actionURL), command.id)
+        XCTAssertFalse(command.actionURL.absoluteString.contains("private"))
+        XCTAssertFalse(command.actionURL.absoluteString.contains("Hi there"))
+        XCTAssertNil(HandsFreeCommand.id(in: HandsFreeSupport.cursorWakeURL))
+        let nestedCursor = try XCTUnwrap(URL(string: "\(AppIdentity.urlScheme)://wake/command/cursor"))
+        XCTAssertFalse(HandsFreeSupport.isCursorWakeURL(nestedCursor))
+        XCTAssertNil(HandsFreeCommand(destination: .link, bundleID: "com.example.chat",
+                                      link: URL(string: "file:///tmp/test"), wakePhrase: "Hi", endWord: "Done"))
+        XCTAssertNil(HandsFreeCommand(destination: .app, bundleID: AppIdentity.bundleID, link: nil,
+                                      wakePhrase: "Hi", endWord: "Done"))
+
+        try HandsFreeCommandStore.save([command], defaults: defaults)
+        XCTAssertEqual(HandsFreeCommandStore.load(defaults: defaults), [command])
+        let data = try HandsFreeShortcutSigner.workflow(for: command.actionURL)
+        let workflow = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        let actions = try XCTUnwrap(workflow["WFWorkflowActions"] as? [[String: Any]])
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(actions.first?["WFWorkflowActionIdentifier"] as? String, "is.workflow.actions.openurl")
+        let input = actions.first?["WFWorkflowActionParameters"] as? [String: String]
+        XCTAssertEqual(input?["WFInput"], command.actionURL.absoluteString)
+    }
+
     func testShortcutListMatcherDetectsKoreanAndEnglishNames() {
         XCTAssertTrue(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Morning Routine\nStart Sunday Voice\nNotes"))
         XCTAssertTrue(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Sunday Voice 받아쓰기 시작\nOther"))

@@ -914,6 +914,7 @@ struct DoneStep: View {
                     HandsFreeOnboardingCard {
                         model.openHandsFreeSettings?()
                     }
+                    HandsFreeCommandsView()
                 }
                 AnonymousStatsCard(compact: true, localMode: model.effectiveLocalDictation)
                 ProductUpdatesCard(source: .onboardingDone)

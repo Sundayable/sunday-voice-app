@@ -71,6 +71,11 @@ final class WakeController {
 
     private let log = Logger(subsystem: "ca.sundayable.sunday-voice", category: "wake")
     private let engine: DictationEngine
+    var canStartPublicCommand: () -> Bool = { true }
+    private var publicFocusPending = false
+    private var visibleApp: NSRunningApplication?
+    private var ownActivation: TimeInterval?
+    private var activeAppObserver: NSObjectProtocol?
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     /// Same request, appended to straight from the audio queue (append is thread-safe).
@@ -131,15 +136,50 @@ final class WakeController {
     init?(engine: DictationEngineProtocol) {
         guard let engine = engine as? DictationEngine else { return nil }
         self.engine = engine
+        rememberApp(NSWorkspace.shared.frontmostApplication)
+        activeAppObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notice in
+            let app = notice.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.rememberApp(app) }
+        }
         engine.onHandsFreeAudio = { [weak self] data in self?.feed(data) }
         engine.onHandsFreeInserted = { [weak self] bundleID, text in if let bundleID { self?.lastInserted[bundleID] = text } }
         engine.prepareHandsFreeDelivery = { [weak self] bundleID in self?.refocus(bundleID) ?? 0.25 }
     }
 
+    deinit {
+        if let activeAppObserver { NSWorkspace.shared.notificationCenter.removeObserver(activeAppObserver) }
+    }
+
+    private static func isShortcutHost(_ bundle: String?) -> Bool {
+        bundle == "com.apple.shortcuts" || bundle == "com.apple.shortcuts.events" ||
+            bundle == "com.apple.WorkflowKit.ShortcutsViewService"
+    }
+
+    static func shouldRestoreCursorApp(frontmost: String?, recentOwnActivation: Bool, isTest: Bool) -> Bool {
+        !isTest && (isShortcutHost(frontmost) || (frontmost == AppIdentity.bundleID && recentOwnActivation))
+    }
+
+    private func rememberApp(_ app: NSRunningApplication?) {
+        guard let app, let bundle = app.bundleIdentifier else { return }
+        if bundle == AppIdentity.bundleID {
+            ownActivation = ProcessInfo.processInfo.systemUptime
+            return
+        }
+        guard !Self.isShortcutHost(bundle), bundle != "com.apple.systempreferences", app.activationPolicy == .regular else { return }
+        visibleApp = app
+    }
+
     func handle(_ url: URL) {
         guard url.host == "wake" else { return }
         if HandsFreeSupport.isCursorWakeURL(url) {
-            startAtCurrentCursor(source: "url", wakePhrase: HandsFreeSupport.configuredWakePhrase(in: url))
+            startPublicCommand(source: "url", wakePhrase: HandsFreeSupport.configuredWakePhrase(in: url))
+            return
+        }
+        if url.pathComponents.dropFirst().first == "command" {
+            guard let id = HandsFreeCommand.id(in: url), let command = HandsFreeCommandStore.load().first(where: { $0.id == id }) else { return }
+            startPublicCommand(source: "command", command: command)
             return
         }
         guard Self.isFeatureVisible(configURL: configURL), Self.enabled else {
@@ -158,7 +198,80 @@ final class WakeController {
     /// Starts dictation directly at the user's current cursor with no personal targets or app switching.
     /// Stops automatically on silence (or when triggered again); spoken "Send by voice" phrases are
     /// stripped and Enter is pressed only in allowed chat apps via `DictationEngine.prepareDelivery`.
-    func startAtCurrentCursor(source: String = "url", wakePhrase: String? = nil) {
+    func startPublicCommand(source: String, command: HandsFreeCommand? = nil, wakePhrase: String? = nil) {
+        guard canStartPublicCommand(), !publicFocusPending else {
+            HandsFreeCursorBridge.shared.reportFailure(L("handsfree.test.errorBusy"))
+            return
+        }
+        if engine.isHandsFreeActive {
+            finish(submit: false, reason: "retrigger")
+            return
+        }
+
+        switch engine.state {
+        case .preparing, .listening, .processing:
+            HandsFreeCursorBridge.shared.reportFailure(L("handsfree.test.errorBusy"))
+            return
+        default: break
+        }
+        let isTest = source == "settings_test"
+        let commandBundle = isTest ? nil : command?.bundleID
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let recent = ownActivation.map { ProcessInfo.processInfo.systemUptime - $0 < 1.5 } ?? false
+        let restoreCursorApp = Self.shouldRestoreCursorApp(frontmost: front, recentOwnActivation: recent, isTest: isTest)
+        let fallback = restoreCursorApp ? visibleApp : nil
+        let endWord = command?.endWord ?? HandsFreeCommandStore.configuredDefaultEndWord
+        guard commandBundle != nil || fallback != nil else {
+            if restoreCursorApp && Self.isShortcutHost(front) {
+                HandsFreeCursorBridge.shared.reportFailure(L("handsfree.command.unavailable"))
+                return
+            }
+            startAtCurrentCursor(source: source, wakePhrase: command?.wakePhrase ?? wakePhrase, endWord: endWord,
+                                 expectedTarget: isTest ? AppIdentity.bundleID : nil)
+            return
+        }
+
+        publicFocusPending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.publicFocusPending = false }
+            let expected: String?
+            if let commandBundle, let command {
+                expected = await self.openCommandTarget(command, bundleID: commandBundle) ? commandBundle : nil
+            } else if let fallback, !fallback.isTerminated, let bundle = fallback.bundleIdentifier {
+                fallback.activate()
+                expected = await self.waitFront(bundle, seconds: 2) ? bundle : nil
+            } else {
+                expected = nil
+            }
+            guard let expected, self.canStartPublicCommand(), !self.engine.isHandsFreeActive else {
+                HandsFreeCursorBridge.shared.reportFailure(L("handsfree.command.unavailable"))
+                return
+            }
+            self.startAtCurrentCursor(source: source, wakePhrase: command?.wakePhrase ?? wakePhrase,
+                                      endWord: endWord, expectedTarget: expected)
+        }
+    }
+
+    private func openCommandTarget(_ command: HandsFreeCommand, bundleID: String) async -> Bool {
+        let workspace = NSWorkspace.shared
+        guard let appURL = workspace.urlForApplication(withBundleIdentifier: bundleID) else { return false }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        do {
+            if let link = command.link {
+                _ = try await workspace.open([link], withApplicationAt: appURL, configuration: configuration)
+            } else {
+                _ = try await workspace.openApplication(at: appURL, configuration: configuration)
+            }
+            return await waitFront(bundleID, seconds: 3)
+        } catch {
+            return false
+        }
+    }
+
+    private func startAtCurrentCursor(source: String, wakePhrase: String? = nil, endWord: String? = nil,
+                                      expectedTarget: String? = nil) {
         HandsFreeCursorBridge.shared.recordTrigger(source: source)
         if engine.isHandsFreeActive {
             finish(submit: false, reason: "retrigger")
@@ -173,8 +286,9 @@ final class WakeController {
         lastPartial = ""
         finishing = false
         let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let expectedBundle = (frontBundle == Bundle.main.bundleIdentifier) ? nil : frontBundle
-        guard engine.beginHandsFree(mode: .bilingual, expectedBundleID: expectedBundle, cursorOnly: true, wakePhrase: wakePhrase) else {
+        let expectedBundle = expectedTarget ?? frontBundle
+        guard engine.beginHandsFree(mode: .bilingual, expectedBundleID: expectedBundle, cursorOnly: true,
+                                    wakePhrase: wakePhrase, endWord: endWord) else {
             cursorMode = false
             let perms = PermissionMonitor.read(previous: nil)
             if !perms.allGranted {
