@@ -31,9 +31,9 @@ final class HandsFreeTests: XCTestCase {
         XCTAssertEqual(cursor.host, "wake")
         XCTAssertEqual(cursor.lastPathComponent, "cursor")
         XCTAssertTrue(HandsFreeSupport.isCursorWakeURL(cursor))
-        XCTAssertTrue(HandsFreeSupport.isCursorWakeURL(try XCTUnwrap(URL(string: "sundayvoice://wake/CURSOR"))))
-        XCTAssertFalse(HandsFreeSupport.isCursorWakeURL(try XCTUnwrap(URL(string: "sundayvoice://wake/other"))))
-        XCTAssertFalse(HandsFreeSupport.isCursorWakeURL(try XCTUnwrap(URL(string: "sundayvoice://auth/cursor"))))
+        XCTAssertTrue(HandsFreeSupport.isCursorWakeURL(try XCTUnwrap(URL(string: "ca.sundayable.sunday-voice://wake/CURSOR"))))
+        XCTAssertFalse(HandsFreeSupport.isCursorWakeURL(try XCTUnwrap(URL(string: "ca.sundayable.sunday-voice://wake/other"))))
+        XCTAssertFalse(HandsFreeSupport.isCursorWakeURL(try XCTUnwrap(URL(string: "ca.sundayable.sunday-voice://auth/cursor"))))
     }
 
     func testVocalShortcutsDeepLinkAndSuggestedPhrases() {
@@ -44,24 +44,55 @@ final class HandsFreeTests: XCTestCase {
         XCTAssertEqual(HandsFreeSupport.suggestedPhrases, ["Hey Sunday", "헤이 선데이"])
     }
 
-    func testHandsFreeBridgeRecordsTriggersAndTestTranscript() {
+    func testBundledSignedShortcutsAndGuideScreenshotsExistInAppBundle() {
+        XCTAssertNotNil(HandsFreeShortcutInstaller.bundledShortcutURL(isKorean: false), "EN signed .shortcut must be bundled")
+        XCTAssertNotNil(HandsFreeShortcutInstaller.bundledShortcutURL(isKorean: true), "KO signed .shortcut must be bundled")
+        for step in 1...3 {
+            for lang in ["ko", "en"] {
+                let name = "hf-step\(step)-\(lang)"
+                let url = Bundle.main.url(forResource: name, withExtension: "png") ??
+                    Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "HandsFreeGuide")
+                XCTAssertNotNil(url, "Missing bundled guide screenshot \(name).png")
+            }
+        }
+    }
+
+    func testShortcutListMatcherDetectsKoreanAndEnglishNames() {
+        XCTAssertTrue(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Morning Routine\nStart Sunday Voice\nNotes"))
+        XCTAssertTrue(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Sunday Voice 받아쓰기 시작\nOther"))
+        XCTAssertTrue(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Sunday Voice: Start Dictation"))
+        XCTAssertFalse(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Polished!\nWeather\nTimer"))
+    }
+
+    func testHandsFreeBridgeRecordsTriggersLivePhaseAndTestTranscript() {
         let bridge = HandsFreeCursorBridge()
+        bridge.isTestArmed = true
         var sources: [String] = []
         bridge.onTrigger = { sources.append($0) }
 
-        bridge.trigger(source: "app_intent")
-        XCTAssertEqual(sources, ["app_intent"])
-        XCTAssertEqual(bridge.lastTriggerSource, "app_intent")
+        bridge.trigger(source: "url")
+        XCTAssertEqual(sources, ["url"])
+        XCTAssertEqual(bridge.lastTriggerSource, "url")
         XCTAssertNotNil(bridge.lastTriggeredAt)
+
+        bridge.syncEngineState(.listening(.bilingual))
+        XCTAssertEqual(bridge.livePhase, .listening)
+        bridge.syncEngineState(.processing(.bilingual))
+        XCTAssertEqual(bridge.livePhase, .processing)
 
         bridge.receiveTestText("안녕하세요")
         bridge.receiveTestText("테스트입니다")
         XCTAssertEqual(bridge.testTranscript, "안녕하세요 테스트입니다")
+        XCTAssertEqual(bridge.livePhase, .succeeded)
+
+        bridge.reportFailure("권한 필요")
+        XCTAssertEqual(bridge.livePhase, .failed("권한 필요"))
 
         bridge.resetTest()
         XCTAssertTrue(bridge.testTranscript.isEmpty)
         XCTAssertNil(bridge.lastTriggeredAt)
         XCTAssertNil(bridge.lastTriggerSource)
+        XCTAssertEqual(bridge.livePhase, .idle)
     }
 
     func testAnonymousStatsFirstLaunchRespectsOptInGateAndSendsOnce() async throws {
@@ -78,13 +109,11 @@ final class HandsFreeTests: XCTestCase {
             await MainActor.run { requests.append(req) }
         }
 
-        // Disabled by default: zero network traffic.
         stats.recordFirstLaunchIfNeeded(localMode: true)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertTrue(requests.isEmpty)
         XCTAssertFalse(sentFirstLaunch)
 
-        // Opt-in enabled: sends first_launch=true exactly once.
         enabled = true
         stats.recordFirstLaunchIfNeeded(localMode: true)
         stats.recordFirstLaunchIfNeeded(localMode: true)
@@ -101,10 +130,14 @@ final class HandsFreeTests: XCTestCase {
         let original = UILanguage.choice
         defer { UILanguage.choice = original }
         let keys = [
+            "badge.advancedOptional",
             "settings.handsFree",
             "handsfree.title",
+            "handsfree.advancedNote",
+            "handsfree.addShortcutButton",
             "handsfree.openSettings",
             "handsfree.test.button",
+            "handsfree.troubleshoot.title",
             "handsfree.onboarding.title",
         ]
         for lang in ["en", "ko"] {

@@ -154,7 +154,7 @@ final class WakeController {
         Task { @MainActor in await self.run(target, t0: t0) }
     }
 
-    /// Public Phase 1 hands-free action (Apple Vocal Shortcuts App Intent or `<scheme>://wake/cursor`).
+    /// Public Phase 1 hands-free action (bundled macOS Shortcut `<scheme>://wake/cursor` or App Intent).
     /// Starts dictation directly at the user's current cursor with no personal targets or app switching.
     /// Stops automatically on silence (or when triggered again); spoken "Send by voice" phrases are
     /// stripped and Enter is pressed only in allowed chat apps via `DictationEngine.prepareDelivery`.
@@ -176,11 +176,24 @@ final class WakeController {
         let expectedBundle = (frontBundle == Bundle.main.bundleIdentifier) ? nil : frontBundle
         guard engine.beginHandsFree(mode: .bilingual, expectedBundleID: expectedBundle, cursorOnly: true) else {
             cursorMode = false
+            let perms = PermissionMonitor.read(previous: nil)
+            if !perms.allGranted {
+                HandsFreeCursorBridge.shared.reportFailure(L("handsfree.test.errorPermissions"))
+            } else {
+                HandsFreeCursorBridge.shared.reportFailure(L("handsfree.test.errorBusy"))
+            }
             log.notice("wake_cursor_engine_refused source=\(source, privacy: .public)")
             return
         }
+        HandsFreeCursorBridge.shared.livePhase = .listening
         armWatchdog()
         log.notice("wake_cursor_started source=\(source, privacy: .public) app=\(frontBundle ?? "nil", privacy: .public)")
+    }
+
+    func stopCursorIfActive() {
+        if engine.isHandsFreeActive {
+            finish(submit: false, reason: "manual_stop")
+        }
     }
 
     /// Diagnostics (`defaults write … diagnostics -bool true`): focus the configured target like a wake, then send a

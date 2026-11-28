@@ -9,7 +9,10 @@ set -a; source identity.env; set +a
 cat > mac/Config/Identity.xcconfig <<XCC
 // Generated from identity.env by scripts/sync-identity.sh. Do not commit.
 APP_DISPLAY_NAME = ${APP_DISPLAY_NAME}
+SV_BASE_BUNDLE_ID = ${PRODUCT_BUNDLE_IDENTIFIER}
+SV_BASE_URL_SCHEME = ${URL_SCHEME}
 PRODUCT_BUNDLE_IDENTIFIER = ${PRODUCT_BUNDLE_IDENTIFIER}
+APP_URL_SCHEME = ${URL_SCHEME}
 URL_SCHEME = ${URL_SCHEME}
 DEVELOPMENT_TEAM = ${DEVELOPMENT_TEAM}
 SV_API_HOST = ${SV_API_HOST}
