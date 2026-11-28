@@ -135,7 +135,8 @@ final class AutoEnterTests: XCTestCase {
 
             // 2. Both Send by voice AND Press Enter after pasting enabled -> STILL presses Return ONCE
             engine.updateAutoEnterModes([.bilingual])
-            let bothPrepared = engine.prepareDelivery(raw: "On my way, send it.", mode: .bilingual,
+            let cursorResult = CursorWakePhrase().strip(from: "Hey Sunday, On my way, send it.")
+            let bothPrepared = engine.prepareDelivery(raw: cursorResult, mode: .bilingual,
                                                       bundleID: "ru.keepcoder.Telegram", isHandsFree: false, isRecovery: false)
             XCTAssertEqual(bothPrepared.text, "On my way")
             XCTAssertTrue(bothPrepared.autoEnter)

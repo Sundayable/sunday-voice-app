@@ -57,6 +57,14 @@ final class HandsFreeTests: XCTestCase {
         }
     }
 
+    func testCustomWakePhraseComesOnlyFromCursorShortcut() throws {
+        let action = try XCTUnwrap(URL(string: "ca.sundayable.sunday-voice://wake/cursor?phrase=Hello%20Mac"))
+        XCTAssertEqual(HandsFreeSupport.configuredWakePhrase(in: action), "Hello Mac")
+        XCTAssertNil(HandsFreeSupport.configuredWakePhrase(in: HandsFreeSupport.cursorWakeURL))
+        let other = try XCTUnwrap(URL(string: "ca.sundayable.sunday-voice://wake/other?phrase=Hello%20Mac"))
+        XCTAssertNil(HandsFreeSupport.configuredWakePhrase(in: other))
+    }
+
     func testShortcutListMatcherDetectsKoreanAndEnglishNames() {
         XCTAssertTrue(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Morning Routine\nStart Sunday Voice\nNotes"))
         XCTAssertTrue(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Sunday Voice 받아쓰기 시작\nOther"))

@@ -250,6 +250,76 @@ final class DictationRecoveryTests: XCTestCase {
         XCTAssertEqual(lastError, .server("subscription_required_local_missing"))
     }
 
+    func testCursorWakeTurnsCleanFinalDeliveryInLocalAndCloudModes() async throws {
+        let savedBoard = Paster.snapshot(.general)
+        defer {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects(savedBoard.map { values in
+                let item = NSPasteboardItem()
+                for (type, data) in values { item.setData(data, forType: type) }
+                return item
+            })
+        }
+        for localMode in [true, false] {
+            let journal = store(), socket = FakeSocket(), mic = ControllableMicrophone()
+            let transcript = localMode ? "HELLO MAC, 다 들렸는지 확인해 줘" : "헤이 썬데이, 다 들렸는지 확인해 줘"
+            let engine = DictationEngine(
+                microphone: mic,
+                pipeline: TurnPipeline(socket: socket, rewriter: FakeRewriter { text, _ in text }),
+                recovery: journal,
+                configuration: EngineConfiguration(apiBaseURL: URL(string: "https://tests.invalid")!,
+                                                   soundsEnabled: false, prerollLeadSeconds: 0.5, localDictationEnabled: localMode)
+            )
+            defer { engine.stop() }
+            engine.localTranscriber = StubLocalTranscriber(ready: true, result: transcript)
+            var delivered: [String] = []
+            engine.onDelivery = { delivered.append($0.text); return true }
+
+            let firedAt = uptime()
+            XCTAssertTrue(engine.beginHandsFree(mode: .bilingual, cursorOnly: true, wakePhrase: "Hello Mac"))
+            let cutoff = try XCTUnwrap(mic.startedSince)
+            XCTAssertGreaterThanOrEqual(cutoff, firedAt, "Cursor shortcut does not include pre-trigger lead-in")
+            XCTAssertLessThanOrEqual(cutoff, uptime(), "Do not discard the first few hundred milliseconds")
+            mic.emit(Data(repeating: 5, count: 48_000))
+            engine.finishHandsFree(submit: false)
+
+            let deadline = uptime() + 3
+            if !localMode {
+                while socket.commits == 0, uptime() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+                XCTAssertEqual(socket.commits, 1)
+                XCTAssertGreaterThan(socket.appended, 0)
+                socket.onEvent?(.completed(item: "one", transcript: transcript))
+            }
+            while delivered.isEmpty, uptime() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+            XCTAssertEqual(delivered.first, "다 들렸는지 확인해 줘")
+            XCTAssertTrue(journal.list().isEmpty)
+        }
+    }
+
+    func testCursorWakePhraseSurvivesLocalRecoveryAndSkipsWakeOnlyResults() async throws {
+        let journal = store(), socket = FakeSocket(), mic = ControllableMicrophone()
+        let config = EngineConfiguration(apiBaseURL: URL(string: "https://tests.invalid")!,
+                                         soundsEnabled: false, localDictationEnabled: true)
+        let pipeline = TurnPipeline(socket: socket, rewriter: FakeRewriter { text, _ in text })
+        let engine = DictationEngine(microphone: mic, pipeline: pipeline, recovery: journal, configuration: config)
+        defer { engine.stop() }
+        var delivered = false
+        engine.onDelivery = { _ in delivered = true; return true }
+
+        XCTAssertTrue(engine.beginHandsFree(mode: .bilingual, cursorOnly: true, wakePhrase: "Hello Mac"))
+        mic.emit(Data(repeating: 5, count: 48_000))
+        engine.finishHandsFree(submit: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await engine.waitForLocalQueueForTesting()
+        let saved = try XCTUnwrap(DictationRecoveryStore(root: journal.root).list().first)
+        XCTAssertEqual(saved.cursorWakePhrase?.custom, "Hello Mac")
+
+        engine.localTranscriber = StubLocalTranscriber(ready: true, result: "Hello Mac.")
+        await engine.retryTranscription(id: saved.id)
+        XCTAssertFalse(delivered)
+        XCTAssertTrue(journal.list().isEmpty)
+    }
+
     func testLocalLongEmptyTranscriptSavesRecoveryAndShowsRetryableHUD() async throws {
         let journal = store(), socket = FakeSocket(), mic = ControllableMicrophone()
         let pipeline = TurnPipeline(socket: socket, rewriter: FakeRewriter { text, _ in text })
@@ -484,9 +554,11 @@ private final class ControllableMicrophone: EngineMicrophone {
     var onFailure: ((String) -> Void)?
     var level: Float = 0.3
     private var sink: ((Data) -> Void)?
+    private(set) var startedSince: Double?
     func prepare() {}
     func warm(keepAlive: Double) {}
     func beginStreaming(since: Double, maxPreRoll: Double, sink: @escaping (Data) -> Void) -> Double {
+        startedSince = since
         self.sink = sink; return 0
     }
     func endStreaming(keepAlive: Double) { sink = nil }

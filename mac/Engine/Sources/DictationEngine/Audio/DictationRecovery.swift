@@ -8,6 +8,7 @@ public struct DictationRecoveryRecord: Codable, Equatable, Sendable {
     public let mode: DictationMode
     public let appName: String?
     public let bundleID: String?
+    var cursorWakePhrase: CursorWakePhrase?
     public var rawText = ""
     public var finalText = ""
     public var errorCode: String?
@@ -44,6 +45,10 @@ public final class DictationRecoveryStore: @unchecked Sendable {
         records[record.id] = record
     }
     public func begin(id: String, mode: DictationMode, appName: String?, bundleID: String?) throws {
+        try begin(id: id, mode: mode, appName: appName, bundleID: bundleID, cursorWakePhrase: nil)
+    }
+
+    func begin(id: String, mode: DictationMode, appName: String?, bundleID: String?, cursorWakePhrase: CursorWakePhrase?) throws {
         try lock.withLock {
             try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
@@ -53,7 +58,8 @@ public final class DictationRecoveryStore: @unchecked Sendable {
             }
             let handle = try FileHandle(forWritingTo: audioURL(id))
             writers[id] = handle
-            try save(DictationRecoveryRecord(id: id, startedAt: Date(), mode: mode, appName: appName, bundleID: bundleID), sync: false)
+            try save(DictationRecoveryRecord(id: id, startedAt: Date(), mode: mode, appName: appName, bundleID: bundleID,
+                                            cursorWakePhrase: cursorWakePhrase), sync: false)
         }
     }
     /// Called on the microphone consumer, before forwarding bytes to the main actor/network.
