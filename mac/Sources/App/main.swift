@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var consentTimer: Timer?
     private var bugWindow: NSWindow?
     let monitor = PermissionMonitor()
-    let engine = EngineFactory.make()
+    let engine: DictationEngineProtocol
     let hud = HUD()
     lazy var meetings = MeetingCoordinator()
     lazy var watchRecordingCalendarSync = WatchRecordingCalendarSync(api: api, calendar: meetings.googleCalendar)
@@ -41,10 +41,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var status: NSStatusItem!
     var onboardingWindow: NSWindow?
     var onboarding: OnboardingModel?
-    var updater: SPUStandardUpdaterController?
+    var updater: SPUUpdater?
     let updateReminder = UpdateReminder()
     let recentTranscripts = RecentTranscripts()
     let updateItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let updatedItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private var recentlyUpdatedVersion: String?
     var wordsWindow: NSWindow?
     var settingsWindow: NSWindow?
     var settingsModel: OnboardingModel?
@@ -53,6 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     let header = MenuHeaderModel()
     var lastLevel: Float = 0
     private var billingEntitledOverride: Bool?
+
+    init(engine: DictationEngineProtocol? = nil) {
+        self.engine = engine ?? EngineFactory.make()
+        super.init()
+    }
 
     /// True for company team accounts and paying Pro subscribers; false for signed-out or free accounts.
     var isProEntitled: Bool {
@@ -269,11 +276,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             case .accessibilitySettings: NSWorkspace.shared.open(SettingsLink.url(.accessibility))
             case .openAccount: self?.openAccountSettings()
             case .openLocalModel: self?.openLocalModelSetup()
+            case .openWhatsNew: self?.openWhatsNew()
             default: break
             }
         }
         let tryItCheck = CommandLine.arguments.contains("--tryit-check") && UserDefaults.standard.bool(forKey: "diagnostics")
-        if !tryItCheck { updateLoginItem() } // a diagnostics copy must never take over the login item
+        if !tryItCheck {
+            updateLoginItem() // a diagnostics copy must never take over the login item
+            if let upgradedVersion = UpdateReminder.detectJustUpdated() {
+                showUpdatedNotice(version: upgradedVersion, onboardingCompleted: Prefs.onboardingCompleted)
+            }
+        }
         let permissions = PermissionMonitor.read(previous: nil)
         let needsBlockingConsent = auth.user != nil && auth.consentRequired
         // Dictation works as soon as permissions are in place (Free Local Mode by default when signed out;
@@ -377,8 +390,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func render(_ state: EngineState) {
         var symbol = "mic", title = L("menu.ready")
         switch state {
-        case .idle: if !hud.state.isTidy { hud.show(.hidden) }
-        case .connecting: title = L("menu.connecting"); if !hud.state.isTidy { hud.show(.hidden) }
+        case .idle: if !hud.state.isPersistentNotice { hud.show(.hidden) }
+        case .connecting: title = L("menu.connecting"); if !hud.state.isPersistentNotice { hud.show(.hidden) }
         case .preparing(let m): symbol = "mic.fill"; title = L("menu.preparing"); hud.show(.preparing(mode: m.hudMode, connecting: false))
         case .listening(let m): symbol = "mic.fill"; title = L(m == .bilingual ? "menu.listening.bilingual" : "menu.listening.translate"); hud.show(.listening(mode: m.hudMode, meter: true))
         case .processing(let m): symbol = "ellipsis.circle"; title = L("menu.processing"); hud.show(.processing(mode: m.hudMode))
@@ -456,7 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // thread's Swift Concurrency executor TLS and crashing later SwiftUI MainActor.assumeIsolated calls.
         let menu = status?.menu ?? NSMenu()
         menu.removeAllItems()
-        for retained in [updateItem, tidyItem, meetingItem, wakeItem] {
+        for retained in [updateItem, updatedItem, tidyItem, meetingItem, wakeItem] {
             retained.menu?.removeItem(retained)
         }
         menu.autoenablesItems = false
@@ -464,10 +477,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let host = NSHostingView(rootView: MenuHeader(model: header)); host.frame.size = host.fittingSize
         headerItem.view = host
         menu.addItem(headerItem); menu.addItem(.separator())
-        // Shown only while a scheduled check found an update the user has not looked at yet.
+        // Quiet post-update note shown after a version upgrade until clicked.
+        updatedItem.target = self; updatedItem.action = #selector(openWhatsNew)
+        updatedItem.isHidden = recentlyUpdatedVersion == nil
+        if let v = recentlyUpdatedVersion { updatedItem.title = L("menu.updatedWhatsNew", v); MenuStyle.apply(updatedItem) }
+        menu.addItem(updatedItem)
+        // Shown while a scheduled check found an update or staged a silent install for next quit/idle.
         updateItem.target = self; updateItem.action = #selector(checkUpdates)
         updateItem.isHidden = updateReminder.availableVersion == nil
-        if let v = updateReminder.availableVersion { updateItem.title = L("menu.updateAvailable", v); MenuStyle.apply(updateItem) }
+        if let v = updateReminder.availableVersion {
+            updateItem.title = updateReminder.stagedAutoInstallVersion != nil ? L("menu.updateReady", v) : L("menu.updateAvailable", v)
+            MenuStyle.apply(updateItem)
+        }
         menu.addItem(updateItem)
         // One-obvious dictation mode / upgrade control right at the top of the menu.
         if isProEntitled {
@@ -729,11 +750,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             w.contentMinSize = NSSize(width: 720, height: 520)
             w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden; w.isReleasedWhenClosed = false
             model.applyTidyKeys = { [weak self] in self?.applyTidyKeys($0) ?? [] }
-            w.contentView = NSHostingView(rootView: SettingsView(model: model, words: VocabularyModel(api: api), meetings: meetings, navigation: settingsNavigation, onSignOut: { [weak self] in self?.signOut() }, onLocalDictationToggled: { [weak self] _ in
-                guard let self else { return }
-                self.buildMenu()
-                self.render(self.engine.state)
-            }))
+            w.contentView = NSHostingView(rootView: SettingsView(
+                model: model,
+                words: VocabularyModel(api: api),
+                meetings: meetings,
+                navigation: settingsNavigation,
+                onSignOut: { [weak self] in self?.signOut() },
+                onLocalDictationToggled: { [weak self] _ in
+                    guard let self else { return }
+                    self.buildMenu()
+                    self.render(self.engine.state)
+                },
+                autoInstallUpdates: updater?.automaticallyDownloadsUpdates ?? Prefs.automaticallyInstallUpdates,
+                onAutoInstallUpdatesChange: { [weak self] on in
+                    Prefs.automaticallyInstallUpdates = on
+                    self?.updater?.automaticallyDownloadsUpdates = on
+                    self?.updateReminder.cancelStagedInstallIfDisabled()
+                }
+            ))
             w.center(); settingsWindow = w
         }
         settingsModel?.triggers = Prefs.triggers
@@ -757,7 +791,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         wordsWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
-    @objc func checkUpdates() { NSApp.activate(ignoringOtherApps: true); updater?.checkForUpdates(nil) }
+    @objc func checkUpdates() {
+        if updateReminder.stagedAutoInstallVersion != nil {
+            _ = updateReminder.installStagedUpdateNow()
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        updater?.checkForUpdates()
+    }
+
+    func showUpdatedNotice(version: String, onboardingCompleted: Bool) {
+        recentlyUpdatedVersion = version
+        buildMenu()
+        if onboardingCompleted {
+            hud.show(.updated(version: version))
+        }
+    }
+
+    @objc func openWhatsNew() {
+        let version = recentlyUpdatedVersion ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+        recentlyUpdatedVersion = nil
+        updatedItem.isHidden = true
+        if case .updated = hud.state { hud.show(.hidden) }
+        NSWorkspace.shared.open(UpdateReminder.whatsNewURL(version: version))
+    }
     @objc func signOut() {
         endingSession = true
         engine.stop()
@@ -787,7 +844,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
     }
-    @objc func quit() { engine.stop(); NSApp.terminate(nil) }
+    @objc func quit() { NSApp.terminate(nil) }
 
     // MARK: local meetings (separate from the cloud dictation pipeline)
 
@@ -865,9 +922,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminatingAfterMeeting else { return .terminateLater }
         terminatingAfterMeeting = true
-        endingSession = true
-        engine.stop()
         Task {
+            guard await updateReminder.canTerminate(updater: updater) else {
+                terminatingAfterMeeting = false
+                sender.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            endingSession = true
+            engine.stop()
             await meetings.shutdown()
             RuntimeActivityMarker.update(activeKind: nil)
             sender.reply(toApplicationShouldTerminate: true)
@@ -875,19 +937,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         return .terminateLater
     }
 
-    /// Sparkle starts only once a real EdDSA public key and feed are configured.
-    func setUpUpdater() {
-        let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String ?? ""
-        guard !key.isEmpty, !key.hasPrefix("REPLACE") else { return }
+    func configureUpdateReminder() {
         updateReminder.isBusy = { [weak self] in self?.activeWorkKind != nil }
+        updateReminder.hasVisibleWindow = { [weak self] in
+            guard let self else { return false }
+            return self.onboardingWindow?.isVisible == true
+                || self.settingsWindow?.isVisible == true
+                || self.wordsWindow?.isVisible == true
+                || self.bugWindow?.isVisible == true
+        }
         updateReminder.showUpdate = { [weak self] in self?.checkUpdates() }
         updateReminder.onChange = { [weak self] version in
             guard let self else { return }
             self.updateItem.isHidden = version == nil
-            if let version { self.updateItem.title = L("menu.updateAvailable", version) }
+            if let version {
+                self.updateItem.title = self.updateReminder.stagedAutoInstallVersion != nil
+                    ? L("menu.updateReady", version)
+                    : L("menu.updateAvailable", version)
+                MenuStyle.apply(self.updateItem)
+            }
         }
+    }
+
+    /// Sparkle starts only once a real EdDSA public key and feed are configured.
+    func setUpUpdater() {
+        let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String ?? ""
+        guard !key.isEmpty, !key.hasPrefix("REPLACE") else { return }
+        configureUpdateReminder()
         UNUserNotificationCenter.current().delegate = updateReminder
-        updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: updateReminder, userDriverDelegate: updateReminder)
+        let driver = SundayVoiceUpdateDriver(reminder: updateReminder)
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: updateReminder)
+        updateReminder.reconnectToInstaller = { [weak updater] in updater?.checkForUpdatesInBackground() }
+        do {
+            try updater.start()
+            self.updater = updater
+        } catch {
+            NSLog("Sparkle updater failed to start: %@", error.localizedDescription)
+        }
     }
 
     // MARK: onboarding window

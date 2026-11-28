@@ -1064,4 +1064,14 @@ enum Prefs {
         get { UserDefaults.standard.bool(forKey: "sendByVoiceAllApps") }
         set { UserDefaults.standard.set(newValue, forKey: "sendByVoiceAllApps") }
     }
+
+    /// Background download + silent install on quit/idle (Sparkle `SUAutomaticallyUpdate`).
+    /// Defaults to `SUAutomaticallyUpdate` in Info.plist (`true` for new installs), while respecting explicit user opt-out.
+    static var automaticallyInstallUpdates: Bool {
+        get {
+            if let explicit = UserDefaults.standard.object(forKey: "SUAutomaticallyUpdate") as? Bool { return explicit }
+            return Bundle.main.object(forInfoDictionaryKey: "SUAutomaticallyUpdate") as? Bool ?? true
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "SUAutomaticallyUpdate") }
+    }
 }

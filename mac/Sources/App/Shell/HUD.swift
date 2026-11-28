@@ -16,9 +16,11 @@ enum HUDState: Equatable {
     case tidied
     case tidyUnchanged
     case tidyRestored
+    /// Quiet post-update banner shown once after an automatic/manual version upgrade.
+    case updated(version: String)
 }
 
-enum HUDAction: Equatable { case close, reconnect, microphoneSettings, accessibilitySettings, retryTranscription, openAccount, openLocalModel, downloadLocalOrUpgrade }
+enum HUDAction: Equatable { case close, reconnect, microphoneSettings, accessibilitySettings, retryTranscription, openAccount, openLocalModel, downloadLocalOrUpgrade, openWhatsNew }
 
 /// Branded recording pill. Near-solid brand surface (not system material) so it stays legible
 /// over any app: light = Card + 2px Ink border + hard offset; dark = Night + Paper type.
@@ -81,6 +83,7 @@ final class HUD {
         // Long enough to reach Undo; the result is on the clipboard either way.
         case .tidied: schedule(5) { [weak self] in if self?.state == .tidied { self?.show(.hidden) } }
         case .tidyUnchanged, .tidyRestored: schedule(1.8) { [weak self] in if self?.state == next { self?.show(.hidden) } }
+        case .updated: schedule(10) { [weak self] in if case .updated = self?.state { self?.show(.hidden) } }
         default: break
         }
     }
@@ -156,8 +159,14 @@ extension HUDState {
     var isTidy: Bool {
         switch self { case .tidying, .tidied, .tidyUnchanged, .tidyRestored: return true; default: return false }
     }
+    /// Non-dictation pills (tidy + post-update note) that must not be cleared when dictation engine reports `.idle`.
+    var isPersistentNotice: Bool {
+        if isTidy { return true }
+        if case .updated = self { return true }
+        return false
+    }
     var hasButtons: Bool {
-        switch self { case .pending, .tidied: return true; case .error(_, let a): return a != .close; default: return false }
+        switch self { case .pending, .tidied, .updated: return true; case .error(_, let a): return a != .close; default: return false }
     }
 }
 
@@ -241,6 +250,10 @@ struct HUDView: View {
         case .tidyRestored:
             Image(systemName: "arrow.uturn.backward").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(quiet)
             Text(verbatim: L("hud.tidyRestored")).font(Theme.text(13, medium: true))
+        case .updated(let version):
+            Image(systemName: "sparkles").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.approval)
+            Text(verbatim: L("hud.updated", version)).font(Theme.text(13, medium: true))
+            pillButton(L("hud.button.whatsNew"), primary: true) { onAction(.openWhatsNew) }
         case .error(let message, let action):
             Image(systemName: "exclamationmark.circle").font(.system(size: 12.5, weight: .medium)).foregroundStyle(quiet)
             Text(verbatim: message).font(Theme.text(13, medium: true)).lineLimit(1)

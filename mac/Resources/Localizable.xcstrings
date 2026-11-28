@@ -2531,6 +2531,23 @@
         }
       }
     },
+    "hud.button.whatsNew": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See what’s new"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 기능 보기"
+          }
+        }
+      }
+    },
     "hud.connecting": {
       "extractionState": "manual",
       "localizations": {
@@ -2780,6 +2797,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "다듬는 중…"
+          }
+        }
+      }
+    },
+    "hud.updated": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated to %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 업데이트됨"
           }
         }
       }
@@ -5422,6 +5456,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@로 업데이트…"
+          }
+        }
+      }
+    },
+    "menu.updateReady": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update ready: %@ (Restart now)"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업데이트 준비됨: %@ (지금 재시작)"
+          }
+        }
+      }
+    },
+    "menu.updatedWhatsNew": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated to %@ · See what’s new"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 업데이트됨 · 새 기능 보기"
           }
         }
       }
@@ -8405,6 +8473,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "무료 로컬 모드"
+          }
+        }
+      }
+    },
+    "settings.autoUpdate.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads updates in the background and installs them silently when idle or on next relaunch. Never interrupts recording or transcription."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 버전이 나오면 백그라운드에서 내려받아 대기 중이거나 다시 열 때 조용히 설치해요. 녹음·전사 중에는 중단하지 않아요."
+          }
+        }
+      }
+    },
+    "settings.autoUpdate.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install updates automatically"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동으로 업데이트 설치"
           }
         }
       }
