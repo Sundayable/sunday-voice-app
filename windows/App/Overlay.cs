@@ -21,6 +21,11 @@ internal sealed class Overlay : Form
     private string text = "";
     private string? tag;
     private int tick;
+    private DateTime processingStarted;
+    private volatile int progress = -1;
+
+    /// Processing pills stay minimal under 2 s, then show elapsed seconds or decode progress (Mac 0.3.40).
+    internal const double ProgressRevealSeconds = 2.0;
 
     internal Overlay()
     {
@@ -47,6 +52,16 @@ internal sealed class Overlay : Form
     /// Thread-safe level input from the capture thread.
     internal void SetLevel(float level) => incoming = Math.Max(incoming * 0.6f, level);
 
+    /// Thread-safe decode progress (0-100) from the local engine.
+    internal void SetProgress(int percent) => progress = percent;
+
+    internal static string ProcessingLabel(double elapsedSeconds, int percent)
+    {
+        if (elapsedSeconds < ProgressRevealSeconds) return Get("hud.processing");
+        if (percent is > 0 and < 100) return Format("hud.processing.progress", percent);
+        return Format("hud.processing.elapsed", (int)elapsedSeconds);
+    }
+
     internal void Show(PillState next, string? message = null, VoiceAction action = VoiceAction.Dictate)
     {
         state = next;
@@ -70,6 +85,7 @@ internal sealed class Overlay : Form
             return;
         }
         if (next == PillState.Listening) Array.Clear(levels);
+        if (next == PillState.Processing) { processingStarted = DateTime.UtcNow; progress = -1; }
         int after = next switch { PillState.Done => 600, PillState.Copied => 1200, PillState.Pending => 4000, PillState.Error => 5000, _ => 0 };
         if (after > 0) { hide.Interval = after; hide.Start(); }
         if (!IsHandleCreated) CreateHandle();
@@ -88,6 +104,7 @@ internal sealed class Overlay : Form
     private void Render()
     {
         if (state == PillState.Hidden || !IsHandleCreated) return;
+        if (state == PillState.Processing) text = ProcessingLabel((DateTime.UtcNow - processingStarted).TotalSeconds, progress);
         bool dark = Theme.Dark;
         Color fill = dark ? Theme.InkColor : Theme.Alpha(Theme.CardColor, 0.97);
         Color ink = dark ? Theme.PaperColor : Theme.InkColor;

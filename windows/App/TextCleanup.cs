@@ -14,6 +14,9 @@ internal static class TextCleanup
         return Regex.Replace(trimmed, @"(?<![가-힣])(열두|열한|다섯|여섯|일곱|여덟|아홉|한|두|세|네|열)시(?=$|[\s,.!?]|에|까지|부터)", "$1 시");
     }
 
+    internal static string StripUnsupported(string text) =>
+        Regex.Replace(Regex.Replace(text, OtherScript, ""), @"\s{2,}", " ").Trim();
+
     internal static bool IsSupported(string text) => Regex.IsMatch(text, "[A-Za-z가-힣]") && !Regex.IsMatch(text, OtherScript);
 
     internal static string GuardRewrite(string source, string cleaned)

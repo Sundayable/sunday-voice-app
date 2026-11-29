@@ -165,7 +165,7 @@ internal sealed class SettingsWindow : Form
         column.Controls.Add(new KeysPanel(voice, Section, onboarding: false));
     }
 
-    private string ModelText() => voice.ModelReady ? Get("mode.general.modelReady")
+    private string ModelText() => voice.ModelReady ? Format("mode.general.modelReady", voice.EngineName)
         : voice.ModelPercent is >= 0 and var p && voice.ModelDownloading ? Format("mode.general.downloadingModel", p)
         : voice.ModelPercent == -1 ? Get("ob.localModel.failed") : "";
 
@@ -196,6 +196,20 @@ internal sealed class SettingsWindow : Form
             mode.Controls.Add(modelLine);
             if (!voice.ModelReady && !voice.ModelDownloading)
                 mode.Controls.Add(new BrandButton(Get("mode.general.downloadModel"), ButtonKind.Ghost, async (_, _) => await voice.DownloadAsync()));
+            if (voice.ModelReady && voice.TurboOffered)
+            {
+                var offer = new Card(inner) { Margin = new Padding(0, 6, 0, 4) };
+                offer.Controls.Add(Ui.CardTitle(Get("model.turbo.title"), inner - 34));
+                offer.Controls.Add(Ui.Small(Get("model.turbo.body"), inner - 34, size: 9.5f));
+                if (voice.TurboDownloading)
+                    offer.Controls.Add(Ui.Small(Format("model.turbo.downloading", Math.Max(0, voice.TurboPercent ?? 0)), inner - 34, Theme.Text, 9.5f));
+                else
+                {
+                    if (voice.TurboPercent == -1) offer.Controls.Add(Ui.Small("!  " + Get("ob.localModel.failed"), inner - 34, Theme.Text, 9.5f));
+                    offer.Controls.Add(new BrandButton(Get("model.turbo.download"), ButtonKind.Ghost, async (_, _) => await voice.DownloadTurboAsync()));
+                }
+                mode.Controls.Add(offer);
+            }
         }
         column.Controls.Add(mode);
 

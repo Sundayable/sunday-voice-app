@@ -26,7 +26,9 @@ internal sealed class VoiceTray : ApplicationContext
     private readonly Overlay overlay = new();
     private readonly Cloud cloud;
     private readonly LocalSpeech local;
+    private readonly LocalSpeech turbo;
     private readonly System.Windows.Forms.Timer duration = new() { Interval = Audio.MaxSeconds * 1000 };
+    private LocalStreamingSession? streaming;
     private SettingsWindow? settingsWindow;
     private Onboarding? onboarding;
     private CancellationTokenSource? signIn;
@@ -55,6 +57,7 @@ internal sealed class VoiceTray : ApplicationContext
         _ = invoker.Handle;
         cloud = new(api);
         local = new(downloads);
+        turbo = new(downloads, LocalModel.Turbo);
         using var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         tray = new NotifyIcon { Icon = icon is null ? SystemIcons.Application : (Icon)icon.Clone(), Text = "Sunday Voice", Visible = true };
         tray.ContextMenuStrip = new ContextMenuStrip { Renderer = new BrandRenderer(), ShowImageMargin = false, Font = Theme.Body(10f) };
@@ -80,6 +83,7 @@ internal sealed class VoiceTray : ApplicationContext
         bool updated = Settings.LastVersion != Settings.VersionText;
         Settings.LastVersion = Settings.VersionText;
         if (updated) Save();
+        Prewarm();
         invoker.BeginInvoke(async () =>
         {
             if (!Settings.OnboardingDone) OpenOnboarding();
@@ -94,6 +98,14 @@ internal sealed class VoiceTray : ApplicationContext
     internal bool SigningIn => signIn is not null;
     internal bool AccountBusy => accountBusy;
     internal bool ModelReady => local.IsReady;
+    internal int? TurboPercent { get; private set; }
+    internal bool TurboDownloading => turbo.IsDownloading;
+    /// Larger model, offered only once a discrete GPU has been found.
+    internal bool TurboOffered => LocalSpeech.DiscreteGpu is not null && !turbo.IsReady;
+
+    /// The model used for local dictation: large-v3-turbo on a discrete GPU, otherwise base.
+    private LocalSpeech Engine => turbo.IsReady && (!LocalSpeech.GpuProbed || LocalSpeech.DiscreteGpu is not null) ? turbo : local;
+    internal string EngineName => Engine.Choice.Name;
     internal bool ModelDownloading => local.IsDownloading;
 
     private bool Allowed(VoiceAction action) => action == VoiceAction.Dictate || (IsPro && !accountBusy);
@@ -213,6 +225,48 @@ internal sealed class VoiceTray : ApplicationContext
         if (!useCloud && !local.IsReady && !local.IsDownloading) _ = DownloadAsync();
     }
 
+    internal string DictationLanguage => LocalSpeech.PinnedLanguage(Settings.Language);
+
+    private void Prewarm()
+    {
+        var engine = Engine;
+        if (!engine.IsReady || engine.Prewarmed) return;
+        string language = DictationLanguage;
+        _ = Task.Run(async () =>
+        {
+            try { await engine.PrewarmAsync(language, closing.Token); }
+            catch (Exception error) when (error is not OutOfMemoryException) { }
+            // The first load probes the GPU; refresh Settings so the larger model can be offered.
+            invoker.BeginInvoke(() => { Changed?.Invoke(); if (Engine != engine) Prewarm(); });
+        });
+    }
+
+    internal async Task DownloadTurboAsync()
+    {
+        if (turbo.IsDownloading || turbo.IsReady) return;
+        TurboPercent = 0;
+        Changed?.Invoke();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(60));
+            await turbo.DownloadAsync(new Progress<int>(percent =>
+            {
+                if (!turbo.IsDownloading) return;
+                TurboPercent = percent;
+                ModelProgress?.Invoke(percent);
+            }), timeout.Token);
+            TurboPercent = null;
+            Prewarm();
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException)
+        {
+            TurboPercent = -1;
+            Notify("ob.localModel.failed", alert: true);
+        }
+        finally { Changed?.Invoke(); }
+    }
+
     internal void SetStats(bool value) { Settings.ShareStats = value; Save(); }
 
     internal void ResetStats()
@@ -239,6 +293,7 @@ internal sealed class VoiceTray : ApplicationContext
             ModelPercent = null;
             ModelProgress?.Invoke(null);
             Notify("ModelReady");
+            Prewarm();
         }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException)
         {
@@ -368,8 +423,10 @@ internal sealed class VoiceTray : ApplicationContext
             if (!local.IsDownloading) _ = DownloadAsync();
             return;
         }
-        var current = new Microphone(MicrophoneIndex());
+        var current = new Microphone(MicrophoneIndex(), finishInCloud ? Audio.MaxSeconds : Audio.LocalMaxSeconds);
         current.Level += overlay.SetLevel;
+        streaming = finishInCloud ? null : new LocalStreamingSession(Engine, DictationLanguage, closing.Token);
+        if (streaming is { } session) current.Data += session.Append;
         try { current.Start(); }
         catch (Exception error) when (error is NAudio.MmException or InvalidOperationException)
         {
@@ -381,6 +438,7 @@ internal sealed class VoiceTray : ApplicationContext
         currentAction = action;
         target = destination;
         microphone = current;
+        duration.Interval = (finishInCloud ? Audio.MaxSeconds : Audio.LocalMaxSeconds) * 1000;
         duration.Start();
         overlay.Show(PillState.Listening, action: action);
         Changed?.Invoke();
@@ -409,11 +467,13 @@ internal sealed class VoiceTray : ApplicationContext
     private async Task FinishRecordingAsync(Microphone current, VoiceAction action)
     {
         bool usedCloud = finishInCloud;
+        var session = streaming;
         bool english = action == VoiceAction.English;
         try
         {
             byte[] audio = await current.Completion;
             current.Level -= overlay.SetLevel;
+            if (session is not null) current.Data -= session.Append;
             if (closing.IsCancellationRequested || cancelled == current) return;
             if (audio.Length < Audio.MinBytes) { overlay.Show(PillState.Error, Get("error.tooShort")); return; }
             overlay.Show(PillState.Processing, action: action);
@@ -426,11 +486,11 @@ internal sealed class VoiceTray : ApplicationContext
                     usedCloud = false;
                     Settings.PreferCloud = false;
                     Save();
-                    text = await RecognizeLocalAsync(audio);
+                    text = await RecognizeLocalAsync(audio, null);
                     Notify("LocalFallback", alert: true);
                 }
             }
-            else text = await RecognizeLocalAsync(audio);
+            else text = await RecognizeLocalAsync(audio, session);
             if (string.IsNullOrWhiteSpace(text)) { overlay.Show(PillState.Error, Get("error.noSpeech")); return; }
             if (closing.IsCancellationRequested) return;
             LastText = text;
@@ -471,6 +531,7 @@ internal sealed class VoiceTray : ApplicationContext
         finally
         {
             if (microphone == current) microphone = null;
+            if (streaming == session) streaming = null;
             if (cancelled == current) cancelled = null;
             duration.Stop();
             current.Dispose();
@@ -479,8 +540,15 @@ internal sealed class VoiceTray : ApplicationContext
         }
     }
 
-    private Task<string> RecognizeLocalAsync(byte[] audio) =>
-        Task.Run(() => local.TranscribeAsync(audio, closing.Token), closing.Token);
+    /// Streaming result when every chunk succeeded, otherwise one pinned decode of the full audio.
+    private async Task<string> RecognizeLocalAsync(byte[] audio, LocalStreamingSession? session)
+    {
+        var progress = new Progress<int>(overlay.SetProgress);
+        if (session is not null && await Task.Run(() => session.FinishAsync(progress), closing.Token) is { } streamed)
+            return TextCleanup.Finish(streamed);
+        var engine = Engine;
+        return await Task.Run(() => engine.TranscribeAsync(audio, DictationLanguage, progress, closing.Token), closing.Token);
+    }
 
     // Tray menu -----------------------------------------------------------------------------
 
@@ -570,7 +638,7 @@ internal sealed class VoiceTray : ApplicationContext
             overlay.Dispose();
             invoker.Dispose();
             // The process exits after the message loop. A native decode may still be returning after cancellation.
-            if (!busy) local.Dispose();
+            if (!busy) { local.Dispose(); turbo.Dispose(); }
             downloads.Dispose();
             api.Dispose();
             closing.Dispose();

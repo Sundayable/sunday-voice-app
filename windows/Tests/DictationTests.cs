@@ -42,6 +42,14 @@ public sealed class DictationTests
     public void RejectsUnsupportedScripts(string text, bool expected) => Assert.Equal(expected, TextCleanup.IsSupported(text));
 
     [Fact]
+    public void StripsStrayOtherScriptCharactersInsteadOfDroppingTheChunk()
+    {
+        string stripped = TextCleanup.StripUnsupported("마케팅 예산은 今日 조금 늘려야 해요. Figma 파일");
+        Assert.Equal("마케팅 예산은 조금 늘려야 해요. Figma 파일", stripped);
+        Assert.True(TextCleanup.IsSupported(stripped));
+    }
+
+    [Fact]
     public async Task StreamsOnlyCompleteRewrite()
     {
         const string delta = "data: {\"choices\":[{\"delta\":{\"content\":\"한국어 and English\"},\"finish_reason\":null}]}\n\n";
@@ -113,5 +121,78 @@ public sealed class DictationTests
             Assert.Equal(3, columns.Length);
             Assert.All(columns, column => Assert.False(string.IsNullOrWhiteSpace(column)));
         }
+    }
+
+    private static byte[] Tone(double seconds, short amplitude = 3000) =>
+        Enumerable.Range(0, (int)(seconds * 48_000)).SelectMany(i => BitConverter.GetBytes((short)(i % 48 < 24 ? amplitude : -amplitude))).ToArray();
+
+    private static byte[] Quiet(double seconds) => new byte[(int)(seconds * 48_000) * 2];
+
+    [Fact]
+    public void ShortTurnStaysOneChunk()
+    {
+        var chunker = new LocalStreamingChunker();
+        Assert.Empty(chunker.Append(Tone(4)));
+        Assert.Empty(chunker.Append(Quiet(0.5)));
+        Assert.Equal((int)(4.5 * 48_000) * 2, chunker.Finish()!.Length);
+    }
+
+    [Fact]
+    public void LongTurnSplitsAtPauseAfterTenSeconds()
+    {
+        var chunker = new LocalStreamingChunker();
+        Assert.Empty(chunker.Append(Tone(6)));
+        Assert.Empty(chunker.Append(Quiet(0.4)));   // pause before 10 s does not split
+        var chunks = chunker.Append([.. Tone(5), .. Quiet(0.4)]);
+        Assert.Single(chunks);
+        Assert.InRange(chunks[0].Length / 96_000.0, 11.6, 11.85);
+        Assert.Empty(chunker.Append(Tone(2)));
+        Assert.InRange(chunker.Finish()!.Length / 96_000.0, 2.05, 2.15);
+    }
+
+    [Fact]
+    public void ContinuousSpeechSplitsAtTheQuietestPointBeforeTwentyTwoSeconds()
+    {
+        var chunker = new LocalStreamingChunker();
+        byte[] speech = [.. Tone(20.5), .. Tone(0.2, 50), .. Tone(4)];
+        var chunks = chunker.Append(speech);
+        Assert.Single(chunks);
+        Assert.InRange(chunks[0].Length / 96_000.0, 20.5, 20.7);
+        Assert.Equal(1, chunker.Committed);
+    }
+
+    [Fact]
+    public void TinyTailAfterChunksIsDropped()
+    {
+        var chunker = new LocalStreamingChunker();
+        Assert.Single(chunker.Append([.. Tone(10.5), .. Quiet(0.35)]));
+        chunker.Append(Quiet(0.02));
+        Assert.Null(chunker.Finish());
+    }
+
+    [Theory]
+    [InlineData(1.0, 50, "hud.processing")]
+    [InlineData(2.4, -1, "hud.processing.elapsed")]
+    [InlineData(3.0, 40, "hud.processing.progress")]
+    [InlineData(3.0, 100, "hud.processing.elapsed")]
+    public void ProcessingLabelAppearsAfterTwoSeconds(double elapsed, int percent, string key)
+    {
+        string label = Overlay.ProcessingLabel(elapsed, percent);
+        string expected = key == "hud.processing" ? Strings.Get(key) : key.EndsWith("progress") ? Strings.Format(key, percent) : Strings.Format(key, (int)elapsed);
+        Assert.Equal(expected, label);
+    }
+
+    [Fact]
+    public void PicksTheDiscreteVulkanDeviceOverIntegratedGraphics()
+    {
+        string[] dandesktop =
+        [
+            "ggml_vulkan: Found 2 Vulkan devices:\n",
+            "ggml_vulkan: 0 = Intel(R) UHD Graphics 770 (Intel Corporation) | uma: 1 | fp16: 1 | bf16: 0 | warp size: 32\n",
+            "ggml_vulkan: 1 = NVIDIA GeForce RTX 3060 Ti (NVIDIA) | uma: 0 | fp16: 1 | bf16: 1 | warp size: 32\n",
+        ];
+        Assert.Equal(1, LocalSpeech.ParseDiscrete(dandesktop));
+        Assert.Null(LocalSpeech.ParseDiscrete(["ggml_vulkan: 0 = Intel(R) Iris(R) Xe Graphics | uma: 1 | fp16: 1"]));
+        Assert.Null(LocalSpeech.ParseDiscrete([]));
     }
 }
