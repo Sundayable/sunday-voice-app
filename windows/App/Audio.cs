@@ -6,7 +6,8 @@ namespace SundayVoice;
 internal static class Audio
 {
     internal const int CaptureRate = 48_000;
-    internal const int MaxSeconds = 30;
+    internal const int MaxSeconds = 30; // cloud: the server one-shot transcription limit
+    internal const int LocalMaxSeconds = 10 * 60; // local: same 10-minute cap as the Mac app
     internal const int MaxBytes = CaptureRate * sizeof(short) * MaxSeconds;
     internal const int MinBytes = CaptureRate * sizeof(short) / 4;
 
@@ -44,9 +45,13 @@ internal sealed class Microphone : IDisposable
 
     /// Raised on the capture thread with the peak level (0–1) of each 30 ms buffer.
     internal event Action<float>? Level;
+    /// Raised on the capture thread with each accepted PCM buffer (for streaming local ASR).
+    internal event Action<byte[], int>? Data;
+    private readonly int maxBytes;
 
-    internal Microphone(int device = -1)
+    internal Microphone(int device = -1, int maxSeconds = Audio.MaxSeconds)
     {
+        maxBytes = Audio.CaptureRate * sizeof(short) * maxSeconds;
         input = new WaveInEvent
         {
             DeviceNumber = device >= 0 && device < WaveInEvent.DeviceCount ? device : -1,
@@ -56,8 +61,9 @@ internal sealed class Microphone : IDisposable
         };
         input.DataAvailable += (_, args) =>
         {
-            int allowed = Math.Min(args.BytesRecorded, Audio.MaxBytes - (int)audio.Length);
+            int allowed = Math.Max(0, Math.Min(args.BytesRecorded, maxBytes - (int)audio.Length));
             audio.Write(args.Buffer, 0, allowed);
+            if (allowed > 0) Data?.Invoke(args.Buffer, allowed);
             if (Level is null) return;
             int peak = 0;
             for (int i = 0; i + 1 < args.BytesRecorded; i += 2)

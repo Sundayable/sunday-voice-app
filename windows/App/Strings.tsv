@@ -48,6 +48,8 @@ hud.mode.english	English	영어
 hud.pending	Not pasted · copied to clipboard (Ctrl+V)	붙여넣기 실패 · 복사했어요 (Ctrl+V)
 hud.preparing	One moment	잠깐만요
 hud.processing	Finishing	정리 중
+hud.processing.elapsed	Finishing · {0}s	정리 중 · {0}초
+hud.processing.progress	Finishing · {0}%	정리 중 · {0}%
 hud.speak	Speak	말하세요
 keyname.mouseMiddle	Mouse middle button	마우스 가운데 버튼
 keyname.mouseSide1	Mouse side button (Back, X1)	마우스 옆 버튼 (뒤로, X1)
@@ -117,7 +119,7 @@ mode.english.name	Dictate in English	영어로 받아쓰기
 mode.general.downloadModel	Download local speech model (Free)	로컬 음성 모델 다운로드 (무료)
 mode.general.downloadingModel	Downloading local speech model… {0}%	로컬 음성 모델 다운로드 중… {0}%
 mode.general.freeLocalNote	Dictation runs offline on this PC. Upgrade anytime for Pro Cloud.	지금 이 PC에서 오프라인으로 받아쓸 수 있어요. 업그레이드하면 Pro 클라우드도 쓸 수 있어요.
-mode.general.modelReady	Local speech model ready · Whisper base	로컬 음성 모델 준비 완료 · Whisper base
+mode.general.modelReady	Local speech model ready · {0}	로컬 음성 모델 준비 완료 · {0}
 mode.general.proCloudNote	You can switch to offline Free Local Mode anytime with one click.	언제든 클릭 한 번으로 오프라인 무료 로컬 모드로 전환할 수 있어요.
 mode.general.proLocalNote	Dictation stays offline on this PC. You can switch back to Pro Cloud anytime.	이 PC에서 오프라인으로만 받아써요. 언제든 다시 Pro 클라우드로 바꿀 수 있어요.
 mode.picker.local	Free Local	무료 로컬 모드
@@ -127,6 +129,10 @@ mode.status.freeLocalUpgrade	Using Free Local Mode · Upgrade to Pro	무료 로�
 mode.status.proCloud	Using Pro Cloud Mode	Pro 클라우드 모드로 쓰는 중
 mode.switch.toLocal	Switch to Free Local Mode	무료 로컬 모드로 전환
 mode.switch.toProCloud	Switch to Pro Cloud Mode	Pro 클라우드 모드로 전환
+model.turbo.body	This PC’s graphics card runs Whisper large-v3-turbo fast for better accuracy with mixed Korean and English. It’s a one-time 574 MB download and works fully offline.	이 PC의 그래픽 카드로 Whisper large-v3-turbo를 빠르게 쓸 수 있어 한국어와 영어를 섞어 말할 때도 훨씬 정확해요. 574 MB를 한 번만 다운로드하면 완전히 오프라인으로 작동해요.
+model.turbo.download	Download model (574 MB)	모델 다운로드 (574 MB)
+model.turbo.downloading	Downloading Whisper large-v3-turbo… {0}%	Whisper large-v3-turbo 다운로드 중… {0}%
+model.turbo.title	More accurate speech model	더 정확한 음성 모델
 mouse.assign	Press a button to assign	버튼 눌러서 지정
 mouse.assigned	Assigned: {0}	지정 완료: {0}
 mouse.explain	Most mice have two side buttons under your thumb. Back (X1) is nearer your wrist, and Forward (X2) is nearer the front. Sunday Voice uses only the button you assign. The other keeps working as usual.	대부분의 마우스는 엄지 쪽에 옆 버튼이 두 개 있어요. 손목에 가까운 쪽이 뒤로(X1), 앞쪽이 앞으로(X2)예요. Sunday Voice는 지정한 버튼만 받아쓰기에 쓰고, 다른 버튼은 원래대로 작동해요.
