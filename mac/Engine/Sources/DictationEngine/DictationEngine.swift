@@ -54,6 +54,7 @@ public final class DictationEngine: DictationEngineProtocol {
     public var onDiagnostic: ((DiagnosticEvent) -> Void)?
     public var onDelivery: ((DeliveryRecord) -> Bool)?
     public var localTranscriber: LocalDictationTranscriber?
+    public var onProcessingProgress: ((Double?) -> Void)?
     public var onSubscriptionFallbackToLocal: (() -> Void)?
     /// Injected in unit tests to verify auto-Enter without posting a live system Return key.
     var postReturnKey: @MainActor () -> Void = {
@@ -82,6 +83,10 @@ public final class DictationEngine: DictationEngineProtocol {
     public var prepareHandsFreeDelivery: ((String?) -> Double)?
     private var completeAudio: [String: Bool] = [:]
 
+    /// Mutable holder so background streaming local chunks can read screen terms captured right after press,
+    /// even after `release()` clears `active`.
+    private final class TermsBox { var terms: [String] = [] }
+
     /// `.recovery`: background re-transcription of a saved failed dictation; any key press preempts it.
     private enum Origin: Equatable { case modifier(Int), mouse(Int), key(Int), manual, handsFree, recovery }
     private struct Active {
@@ -103,16 +108,21 @@ public final class DictationEngine: DictationEngineProtocol {
         let cursorWakePhrase: CursorWakePhrase?
         /// Ephemeral AX screen terms captured at turn start (never logged).
         var screenTerms: [String] = []
+        /// Shared reference for live local streaming chunks.
+        let screenTermsBox = TermsBox()
         /// True when this turn runs 100% locally (Free Local Mode, zero external APIs).
         var localMode = false
         /// Captured 24 kHz mono Int16 PCM for local transcription turns.
         var localAudio = Data()
+        /// Background streaming local ASR session (commits pause-bounded chunks during speech).
+        var localStream: LocalStreamingSession?
         /// Benchmark only: receives the stripped result instead of delivery.
         var sink: ((String, Double, Bool) -> Void)?
         init(id: String, mode: DictationMode, origin: Origin, target: Paster.Target, pressAt: Double, beganAt: Double = uptime(),
-             screenTerms: [String] = [], localMode: Bool = false, cursorWakePhrase: CursorWakePhrase? = nil) {
+             screenTerms: [String] = [], localMode: Bool = false, localStream: LocalStreamingSession? = nil, cursorWakePhrase: CursorWakePhrase? = nil) {
             self.id = id; self.mode = mode; self.origin = origin; self.target = target; self.pressAt = pressAt; self.beganAt = beganAt
-            self.screenTerms = screenTerms; self.localMode = localMode; self.cursorWakePhrase = cursorWakePhrase
+            self.screenTerms = screenTerms; self.screenTermsBox.terms = screenTerms
+            self.localMode = localMode; self.localStream = localStream; self.cursorWakePhrase = cursorWakePhrase
         }
     }
 
@@ -128,6 +138,7 @@ public final class DictationEngine: DictationEngineProtocol {
         let cursorWakePhrase: CursorWakePhrase?
         let screenTerms: [String]
         let localAudio: Data
+        let localStream: LocalStreamingSession?
         let sink: ((String, Double, Bool) -> Void)?
     }
 
@@ -390,11 +401,15 @@ public final class DictationEngine: DictationEngineProtocol {
             try? recovery.checkpoint(id, error: "engine_stopped")
         }
         if let inFlight = localTurnInFlight {
+            inFlight.localStream?.cancel()
             try? recovery.checkpoint(inFlight.id, error: "engine_stopped")
         }
         for queued in localQueue {
+            queued.localStream?.cancel()
             try? recovery.checkpoint(queued.id, error: "engine_stopped")
         }
+        active?.localStream?.cancel()
+        onProcessingProgress?(nil)
         localDrainTask?.cancel(); localDrainTask = nil
         localTurnInFlight = nil; localQueue = []
         active = nil
@@ -1041,6 +1056,12 @@ public final class DictationEngine: DictationEngineProtocol {
         onRecordingNotice?(nil)
         active = Active(id: id, mode: mode, origin: origin, target: target, pressAt: pressAt, beganAt: beganAt,
                         screenTerms: [], localMode: isLocal, cursorWakePhrase: cursorWakePhrase)
+        if isLocal, let transcriber = localTranscriber, transcriber.isReady, let termsBox = active?.screenTermsBox {
+            let dict = localDictionary
+            active?.localStream = LocalStreamingSession(transcriber: transcriber, mode: mode) {
+                termsBox.terms + dict.promptTerms()
+            }
+        }
         if !isLocal {
             pipeline.prepare(id: id, mode: mode, app: target.bundleID, screenTerms: [])
         }
@@ -1068,6 +1089,7 @@ public final class DictationEngine: DictationEngineProtocol {
                     guard let self, self.lifecycle.accepts(generation), self.active?.id == id else { return }
                     if isLocal {
                         self.active?.localAudio.append(data)
+                        self.active?.localStream?.append(data)
                     } else {
                         self.pipeline?.audio(data)
                     }
@@ -1098,6 +1120,7 @@ public final class DictationEngine: DictationEngineProtocol {
                     // so slow Electron apps never stall press-to-capture.
                     capturedTerms = ScreenContext.capture(target: target, enabled: useScreenContext)
                     self.active?.screenTerms = capturedTerms
+                    self.active?.screenTermsBox.terms = capturedTerms
                     self.checkCorrections(onlyPid: target.app?.processIdentifier ?? -1)
                     guard self.lifecycle.accepts(generation), self.active?.id == id else { return }
                 } else {
@@ -1110,7 +1133,9 @@ public final class DictationEngine: DictationEngineProtocol {
             if fixtureTarget == nil, useScreenContext {
                 Task { [weak self] in
                     guard let self, self.lifecycle.accepts(generation), self.active?.id == id else { return }
-                    self.active?.screenTerms = ScreenContext.capture(target: target, enabled: true)
+                    let captured = ScreenContext.capture(target: target, enabled: true)
+                    self.active?.screenTerms = captured
+                    self.active?.screenTermsBox.terms = captured
                 }
             }
         }
@@ -1147,7 +1172,7 @@ public final class DictationEngine: DictationEngineProtocol {
         if configuration?.localDictationEnabled == true {
             let turn = LocalPendingTurn(
                 id: id, mode: r.mode, origin: origin, target: target, released: uptime(),
-                submit: false, cursorWakePhrase: r.cursorWakePhrase, screenTerms: [], localAudio: pcm, sink: nil
+                submit: false, cursorWakePhrase: r.cursorWakePhrase, screenTerms: [], localAudio: pcm, localStream: nil, sink: nil
             )
             onRecordingNotice?(.retrying)
             enqueueLocalTurn(turn)
@@ -1267,6 +1292,10 @@ public final class DictationEngine: DictationEngineProtocol {
             if let current = self.active, current.localMode {
                 let diskAudio = (try? Data(contentsOf: self.recovery.audioURL(current.id))) ?? Data()
                 let pcm = diskAudio.count > current.localAudio.count ? diskAudio : current.localAudio
+                let extraTail = diskAudio.count > current.localAudio.count
+                    ? diskAudio.subdata(in: current.localAudio.count..<diskAudio.count)
+                    : Data()
+                current.localStream?.seal(extraTail: extraTail)
                 let turn = LocalPendingTurn(
                     id: current.id,
                     mode: current.mode,
@@ -1277,6 +1306,7 @@ public final class DictationEngine: DictationEngineProtocol {
                     cursorWakePhrase: current.cursorWakePhrase,
                     screenTerms: current.screenTerms,
                     localAudio: pcm,
+                    localStream: current.localStream,
                     sink: current.sink
                 )
                 // Clear `active` immediately so a new recording can begin right away and no
@@ -1337,8 +1367,32 @@ public final class DictationEngine: DictationEngineProtocol {
             return
         }
         let promptTerms = turn.screenTerms + localDictionary.promptTerms()
+        onProcessingProgress?(nil)
+        defer { onProcessingProgress?(nil) }
         do {
-            let raw = try await transcriber.transcribe(pcm24kMono: turn.localAudio, mode: turn.mode, promptTerms: promptTerms)
+            var usedStream = false
+            let raw: String
+            if let stream = turn.localStream, stream.hasCommittedMidSpeech {
+                do {
+                    let streamed = try await stream.finish { [weak self] progress in
+                        self?.onProcessingProgress?(progress)
+                    }
+                    if !streamed.isEmpty {
+                        raw = streamed
+                        usedStream = true
+                    } else {
+                        raw = try await transcriber.transcribe(pcm24kMono: turn.localAudio, mode: turn.mode, promptTerms: promptTerms)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    Log.engine.notice("local_stream_fallback_full err=\(String(describing: type(of: error)), privacy: .public)")
+                    onProcessingProgress?(nil)
+                    raw = try await transcriber.transcribe(pcm24kMono: turn.localAudio, mode: turn.mode, promptTerms: promptTerms)
+                }
+            } else {
+                raw = try await transcriber.transcribe(pcm24kMono: turn.localAudio, mode: turn.mode, promptTerms: promptTerms)
+            }
             guard !Task.isCancelled else { return }
             let spokenText = turn.cursorWakePhrase?.strip(from: raw) ?? raw
             if spokenText.isEmpty && spokenText != raw {
@@ -1395,7 +1449,7 @@ public final class DictationEngine: DictationEngineProtocol {
             deliver(deliverText, to: turn.target, id: turn.id, mode: turn.mode, handsFree: isTargetHandsFree,
                     submit: submit, autoEnter: prepared.autoEnter, allowNonBlockedApps: prepared.allowNonBlockedApps,
                     preserveActiveHUD: userRecordingNext())
-            Log.engine.info("local_result backend=\(transcriber.backendID, privacy: .public) release_to_ready_ms=\(latencyMs, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
+            Log.engine.info("local_result backend=\(transcriber.backendID, privacy: .public) streamed=\(usedStream, privacy: .public) release_to_ready_ms=\(latencyMs, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
         } catch {
             guard !Task.isCancelled else { return }
             try? recovery.checkpoint(turn.id, error: "local_transcription_failed")
@@ -1428,6 +1482,7 @@ public final class DictationEngine: DictationEngineProtocol {
         guard lifecycle.isRunning, let current = active else { return }
         let generation = lifecycle.generation
         let id = current.id
+        current.localStream?.cancel()
         mic.endStreaming(keepAlive: 20)
         try? recovery.seal(id)
         let bytes = max(current.localAudio.count, recoveryRecords.first(where: { $0.id == id })?.audioBytes ?? 0)
@@ -1557,6 +1612,7 @@ public final class DictationEngine: DictationEngineProtocol {
                             cursorWakePhrase: current.cursorWakePhrase,
                             screenTerms: current.screenTerms,
                             localAudio: pcm,
+                            localStream: nil,
                             sink: current.sink
                         )
                         active = nil

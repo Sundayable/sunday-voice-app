@@ -111,4 +111,42 @@ final class WhisperLocalDictationTests: XCTestCase {
         XCTAssertNil(outcome.fallbackUsed)
         XCTAssertEqual(outcome.emptyReason, "disallowed_detected_ja_after_fallback")
     }
+
+    func testResolveLanguageAlwaysPinsAllowedLanguage() {
+        XCTAssertEqual(WhisperLocalDictation.resolveLanguage(explicitHint: "en", preferredLanguage: "ko"), "en")
+        XCTAssertEqual(WhisperLocalDictation.resolveLanguage(explicitHint: nil, preferredLanguage: "ko"), "ko")
+        XCTAssertEqual(WhisperLocalDictation.resolveLanguage(explicitHint: nil, preferredLanguage: "en"), "en")
+        XCTAssertEqual(WhisperLocalDictation.resolveLanguage(explicitHint: "ja", preferredLanguage: "ko"), "ko")
+        XCTAssertEqual(WhisperLocalDictation.resolveLanguage(explicitHint: "zh", preferredLanguage: "en"), "en")
+        XCTAssertTrue(SpeechLanguagePolicy.allowedLanguages.contains(
+            WhisperLocalDictation.resolveLanguage(explicitHint: nil, preferredLanguage: nil)
+        ))
+    }
+
+    func testDecodingPlanUsesVADAndTwoWorkersOver30Seconds() {
+        let shortPlan = WhisperLocalDictation.decodingPlan(sampleCount: 16_000 * 15, language: "ko", relaxed: false)
+        XCTAssertEqual(shortPlan.language, "ko")
+        XCTAssertFalse(shortPlan.detectLanguage)
+        XCTAssertEqual(shortPlan.temperatureFallbackCount, 1)
+        XCTAssertFalse(shortPlan.useVADChunking)
+        XCTAssertEqual(shortPlan.concurrentWorkerCount, 1)
+        XCTAssertEqual(shortPlan.noSpeechThreshold, 0.75, accuracy: 0.001)
+
+        let boundaryPlan = WhisperLocalDictation.decodingPlan(sampleCount: 16_000 * 30, language: "ko", relaxed: false)
+        XCTAssertFalse(boundaryPlan.useVADChunking)
+        XCTAssertEqual(boundaryPlan.concurrentWorkerCount, 1)
+
+        let longPlan = WhisperLocalDictation.decodingPlan(sampleCount: 16_000 * 48, language: "ko", relaxed: false)
+        XCTAssertEqual(longPlan.language, "ko")
+        XCTAssertFalse(longPlan.detectLanguage)
+        XCTAssertEqual(longPlan.temperatureFallbackCount, 1)
+        XCTAssertTrue(longPlan.useVADChunking)
+        XCTAssertEqual(longPlan.concurrentWorkerCount, 2)
+
+        let relaxedPlan = WhisperLocalDictation.decodingPlan(sampleCount: 16_000 * 48, language: "en", relaxed: true)
+        XCTAssertEqual(relaxedPlan.noSpeechThreshold, 0.9, accuracy: 0.001)
+        XCTAssertEqual(relaxedPlan.maxNoSpeechProb, 0.92, accuracy: 0.001)
+        XCTAssertTrue(relaxedPlan.useVADChunking)
+        XCTAssertEqual(relaxedPlan.concurrentWorkerCount, 2)
+    }
 }

@@ -184,6 +184,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.wake?.stopCursorIfActive()
         }
         AnonymousStats.shared.recordFirstLaunchIfNeeded(localMode: effectiveLocalDictation)
+        engine.onProcessingProgress = { [weak self] progress in
+            self?.hud.setProcessingProgress(progress)
+        }
         engine.onRecordingNotice = { [weak self] notice in
             let text: String?
             switch notice {

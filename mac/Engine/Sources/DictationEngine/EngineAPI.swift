@@ -271,6 +271,8 @@ public protocol DictationEngineProtocol: AnyObject {
     func updateSendByVoice(enabled: Bool, phrases: [String], allowOtherApps: Bool)
     /// Pluggable on-device STT backend for Free Local Mode (WhisperKit today, MLX Qwen3-ASR future).
     var localTranscriber: LocalDictationTranscriber? { get set }
+    /// Optional 0...1 processing progress callback for long local dictations (nil = indeterminate).
+    var onProcessingProgress: ((Double?) -> Void)? { get set }
     /// Called when a cloud turn hits 402 subscription_required and the engine falls back to local mode.
     var onSubscriptionFallbackToLocal: (() -> Void)? { get set }
     /// Forget recent dictations and learned-correction counts (sign-out).
@@ -302,6 +304,7 @@ public struct DiagnosticEvent: Sendable {
 public extension DictationEngineProtocol {
     var onDiagnostic: ((DiagnosticEvent) -> Void)? { get { nil } set {} }
     var localTranscriber: LocalDictationTranscriber? { get { nil } set {} }
+    var onProcessingProgress: ((Double?) -> Void)? { get { nil } set {} }
     var onSubscriptionFallbackToLocal: (() -> Void)? { get { nil } set {} }
     func updateScreenContextEnabled(_ enabled: Bool) {}
     func updateLocalDictationEnabled(_ enabled: Bool) {}

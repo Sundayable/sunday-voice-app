@@ -27,9 +27,10 @@ final class LocalDictationBridge: LocalDictationTranscriber {
         if saved == "ko" { preferred = "ko" }
         else if saved == "en" { preferred = "en" }
         else { preferred = (Locale.preferredLanguages.first ?? "").hasPrefix("ko") ? "ko" : "en" }
+        let hint: String? = mode == .english ? "en" : nil
         return try await whisper.transcribe(
             pcm24kMono: pcm24kMono,
-            languageHint: nil,
+            languageHint: hint,
             promptTerms: promptTerms,
             preferredLanguage: preferred
         )
