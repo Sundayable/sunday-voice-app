@@ -1,5 +1,6 @@
 import AppKit
 import Sparkle
+import UserNotifications
 import XCTest
 @testable import Sunday_Voice
 
@@ -45,6 +46,24 @@ final class UpdateReminderTests: XCTestCase {
         XCTAssertFalse(L("settings.autoUpdate.body").isEmpty)
         let title = L("update.available.title", AppIdentity.name, "0.2.12")
         XCTAssertTrue(title.hasPrefix(AppIdentity.name) && title.contains("0.2.12"))
+    }
+
+    func testMeetingNotificationRoutesOnlyTheClickedRecording() {
+        let reminder = UpdateReminder()
+        let folder = "2026-11-28_17-00-00_1234ABCD"
+        var opened: [String] = []
+        var updates = 0
+        reminder.openMeetingForNotification = { opened.append($0) }
+        reminder.showUpdate = { updates += 1 }
+        let meetingID = UpdateReminder.meetingNotificationPrefix + folder
+
+        reminder.handleNotification(identifier: meetingID, action: UNNotificationDismissActionIdentifier)
+        reminder.handleNotification(identifier: "unrelated", action: UNNotificationDefaultActionIdentifier)
+        XCTAssertTrue(opened.isEmpty)
+        reminder.handleNotification(identifier: meetingID, action: UNNotificationDefaultActionIdentifier)
+        reminder.handleNotification(identifier: UpdateReminder.notificationID, action: UNNotificationDefaultActionIdentifier)
+        XCTAssertEqual(opened, [folder])
+        XCTAssertEqual(updates, 1)
     }
 
     func testAutomaticChecksAndSilentDownloadDefaultsInInfoPlist() {

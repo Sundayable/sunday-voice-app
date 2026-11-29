@@ -4848,6 +4848,40 @@
         }
       }
     },
+    "meeting.notification.ready.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to open the meeting transcript."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클릭하면 미팅 전사본이 열려요."
+          }
+        }
+      }
+    },
+    "meeting.notification.ready.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meeting transcript ready"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미팅 전사본이 준비됐어요"
+          }
+        }
+      }
+    },
     "meeting.result.callEndedFinished": {
       "extractionState": "manual",
       "localizations": {
@@ -4895,23 +4929,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "닫기"
-          }
-        }
-      }
-    },
-    "meeting.result.closeAnytime": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Close anytime — the transcript keeps saving automatically and appears in your folder when ready."
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "언제든 닫으셔도 돼요. 전사본은 백그라운드에서 계속 저장되고, 끝나면 폴더에 바로 나타나요."
           }
         }
       }
@@ -5075,13 +5092,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Writing the transcript on this Mac."
+            "value": "Your recording is saved. You can close your Mac. Transcription continues when you reopen it."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 Mac에서 전사본을 만들고 있어요."
+            "value": "녹음이 저장됐어요. 맥을 닫아도 다시 열면 이어서 전사해요."
           }
         }
       }

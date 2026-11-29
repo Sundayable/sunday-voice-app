@@ -21,7 +21,8 @@ enum RuntimeActivityMarker {
 
     static var defaultURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SundayVoice/runtime-activity.json")
+            .appendingPathComponent(AppIdentity.bundleID.hasSuffix(".dev")
+                ? "SundayVoice.dev/runtime-activity.json" : "SundayVoice/runtime-activity.json")
     }
 
     static func update(activeKind: String?, url: URL = defaultURL, pid: Int32 = ProcessInfo.processInfo.processIdentifier) {
@@ -46,6 +47,9 @@ enum RuntimeActivityMarker {
 @MainActor
 final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate, UNUserNotificationCenterDelegate {
     static let notificationID = "sunday-voice-update-available"
+    static let meetingNotificationPrefix = "sunday-voice-meeting-ready."
+    private var meetingNotificationPermission: Task<Bool, Never>?
+    var openMeetingForNotification: (String) -> Void = { _ in }
     static let lastLaunchedVersionKey = "lastLaunchedAppVersion"
     static let lastLaunchedBuildKey = "lastLaunchedAppBuild"
     private let log = Logger(subsystem: "ca.sundayable.sunday-voice", category: "updates")
@@ -353,9 +357,55 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         }
     }
 
+    /// Prompt after a recording has been saved, before its first transcript can finish.
+    func prepareMeetingNotifications() {
+        guard meetingNotificationPermission == nil else { return }
+        meetingNotificationPermission = Task {
+            let center = UNUserNotificationCenter.current()
+            switch await center.notificationSettings().authorizationStatus {
+            case .notDetermined:
+                return (try? await center.requestAuthorization(options: [.alert, .sound])) == true
+            case .authorized, .provisional:
+                return true
+            case .denied:
+                return false
+            @unknown default:
+                return false
+            }
+        }
+    }
+
+    func postMeetingNotification(for url: URL) {
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        let permission = meetingNotificationPermission
+        Task {
+            // Wait for a concurrent prompt. Recovery at launch can notify if permission already exists.
+            _ = await permission?.value
+            let center = UNUserNotificationCenter.current()
+            let status = await center.notificationSettings().authorizationStatus
+            guard status == .authorized || status == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = L("meeting.notification.ready.title")
+            content.body = L("meeting.notification.ready.body")
+            content.sound = .default
+            try? await center.add(UNNotificationRequest(identifier: Self.meetingNotificationPrefix + folder,
+                                                        content: content, trigger: nil))
+        }
+    }
+
+    func handleNotification(identifier: String, action: String) {
+        guard action == UNNotificationDefaultActionIdentifier else { return }
+        if identifier == Self.notificationID {
+            showUpdate()
+        } else if identifier.hasPrefix(Self.meetingNotificationPrefix) {
+            openMeetingForNotification(String(identifier.dropFirst(Self.meetingNotificationPrefix.count)))
+        }
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.notification.request.identifier == Self.notificationID else { return }
-        await MainActor.run { self.showUpdate() }
+        let identifier = response.notification.request.identifier
+        let action = response.actionIdentifier
+        await handleNotification(identifier: identifier, action: action)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {

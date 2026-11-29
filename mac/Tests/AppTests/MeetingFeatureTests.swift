@@ -697,6 +697,30 @@ final class MeetingCoordinatorTests: XCTestCase {
         XCTAssertEqual(revealed.last, root)
     }
 
+    func testNotificationOpensTheExactFinalizedTranscript() throws {
+        let service = FakeMeetingService()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = "2026-11-28_17-00-00_1234ABCD"
+        let directory = root.appendingPathComponent(folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transcript = directory.appendingPathComponent("Transcript.txt")
+        try Data("Synthetic test".utf8).write(to: transcript)
+        service.transcriptDirectory = root
+        service.lastSavedURL = root.appendingPathComponent("Some newer recording")
+        let model = coordinator(service)
+        var opened: [URL] = []
+        model.openTranscript = { opened.append($0) }
+
+        model.openCompletedMeeting(folder: "../" + folder)
+        model.openCompletedMeeting(folder: folder)
+        XCTAssertTrue(opened.isEmpty)
+        let json = Data(#"{"finishedAt":"2026-11-29T01:01:00Z"}"#.utf8)
+        try json.write(to: transcript.deletingPathExtension().appendingPathExtension("json"))
+        model.openCompletedMeeting(folder: folder)
+        XCTAssertEqual(opened, [transcript])
+    }
+
     func testReconnectKeepsMeetingBusyAndAudioOwned() async throws {
         let service = FakeMeetingService(); service.modelReady = true
         let model = coordinator(service)
