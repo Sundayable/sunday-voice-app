@@ -27,6 +27,7 @@ internal sealed class Settings
     public string? Microphone { get; set; }
     public string Language { get; set; } = "system";
     public bool OnboardingDone { get; set; }
+    public string? LastVersion { get; set; }
 
     internal Shortcut? Get(VoiceAction action, bool extra) => action switch
     {

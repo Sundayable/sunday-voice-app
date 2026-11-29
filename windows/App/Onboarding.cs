@@ -374,10 +374,7 @@ internal sealed class Onboarding : Form
     {
         column.Controls.Add(Ui.Title(Get("ob.done.title"), Content));
         column.Controls.Add(Ui.Body(Get("ob.done.body"), Content));
-        var cheat = new List<string>();
-        if (voice.Settings.Get(VoiceAction.Dictate, false) is { } d) cheat.Add($"{d.Display} → {Get("mode.dictate.name")}");
-        if (voice.Settings.Get(VoiceAction.English, false) is { } e) cheat.Add($"{e.Display} → {Get("mode.english.name")} ({Get("badge.proOnly")})");
-        column.Controls.Add(Ui.Small(string.Join("  ·  ", cheat), Content, Theme.Text, 9.5f));
+        column.Controls.Add(Cards.Summary(voice, Content));
         column.Controls.Add(Ui.Section(Get("ob.done.optionalSection")));
         column.Controls.Add(Cards.Stats(voice, Content, compact: true));
         column.Controls.Add(Cards.ProductUpdates(voice, Content));

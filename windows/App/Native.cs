@@ -41,6 +41,11 @@ internal static partial class Native
     [DllImport("user32")] private static extern bool UnregisterHotKey(nint window, int id);
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
 
+    [DllImport("user32")] private static extern int GetSystemMetrics(int index);
+
+    /// SM_CMOUSEBUTTONS: the largest button count among attached mice (5 = has both side buttons).
+    internal static int MouseButtonCount() => GetSystemMetrics(43);
+
     internal static bool Down(Keys key) => GetAsyncKeyState((int)key) < 0;
 
     /// True when no other app has registered this key combination as a global hotkey.

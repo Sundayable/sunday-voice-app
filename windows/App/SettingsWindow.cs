@@ -6,7 +6,7 @@ namespace SundayVoice;
 internal sealed class SettingsWindow : Form
 {
     private const int Section = 540;
-    private static readonly string[] Panes = ["settings.account", "settings.keys", "settings.general"];
+    private static readonly string[] Panes = ["settings.overview", "settings.account", "settings.keys", "settings.general"];
     private readonly VoiceTray voice;
     private readonly Panel sidebar = new() { Dock = DockStyle.Left, Width = 200 };
     private readonly Panel content = new() { Dock = DockStyle.Fill };
@@ -52,7 +52,7 @@ internal sealed class SettingsWindow : Form
     {
         if (IsDisposed || !IsHandleCreated) return;
         // Avoid rebuilding the Keys page while the user is recording a shortcut.
-        if (pane == 1 && voice.Hooks?.Capturing == true) return;
+        if (pane == 2 && voice.Hooks?.Capturing == true) return;
         BeginInvoke(Render);
     }
 
@@ -75,7 +75,7 @@ internal sealed class SettingsWindow : Form
         for (int i = 0; i < Panes.Length; i++)
         {
             int index = i;
-            var item = new NavItem(Get(Panes[i]), i switch { 0 => "◯", 1 => "⌨", _ => "⚙" }) { Location = new Point(10, 76 + i * 40), Width = 180 };
+            var item = new NavItem(Get(Panes[i]), i switch { 0 => "◎", 1 => "◯", 2 => "⌨", _ => "⚙" }) { Location = new Point(10, 76 + i * 40), Width = 180 };
             item.Click += (_, _) => Pane = index;
             nav.Add(item);
             sidebar.Controls.Add(item);
@@ -111,13 +111,26 @@ internal sealed class SettingsWindow : Form
         notice = Ui.Status(Section);
         switch (pane)
         {
-            case 0: Account(column); break;
-            case 1: Keys(column); break;
+            case 0: Overview(column); break;
+            case 1: Account(column); break;
+            case 2: Keys(column); break;
             default: General(column); break;
         }
         column.Controls.Add(notice);
         content.Controls.Add(column);
         ResumeLayout(true);
+    }
+
+    private void Overview(FlowLayoutPanel column)
+    {
+        column.Controls.Add(Ui.Title(Get("settings.overview"), Section));
+        column.Controls.Add(Ui.Body(Get("settings.overview.body"), Section));
+        column.Controls.Add(Cards.Summary(voice, Section, index => Pane = index));
+        column.Controls.Add(new Label
+        {
+            Text = Format("settings.version", Settings.VersionText), Font = Theme.Label(8f), ForeColor = Theme.Muted, AutoSize = true,
+            Margin = new Padding(0, 10, 0, 0), UseMnemonic = false
+        });
     }
 
     private void Account(FlowLayoutPanel column)
