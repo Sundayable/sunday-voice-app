@@ -16,7 +16,7 @@ internal static class Paste
         try
         {
             uint initial = Native.GetClipboardSequenceNumber();
-            previous = Clipboard.GetDataObject();
+            previous = Snapshot(Clipboard.GetDataObject());
             if (!HasTarget(target) || initial != Native.GetClipboardSequenceNumber()) return false;
             var data = new DataObject(DataFormats.UnicodeText, text);
             data.SetData(ExcludeClipboardHistory, false, new MemoryStream([0, 0, 0, 0]));
@@ -45,6 +45,33 @@ internal static class Paste
                 catch (ExternalException) { await Task.Delay(35); }
             }
         }
+    }
+
+    // Clipboard.GetDataObject() is a live view of the clipboard, so restoring it after
+    // our own SetDataObject would put the dictated text back. Copy every native format
+    // into a detached DataObject before we replace the clipboard.
+    private static IDataObject? Snapshot(IDataObject? live)
+    {
+        if (live is null) return null;
+        var copy = new DataObject();
+        bool any = false;
+        foreach (string format in live.GetFormats(false))
+        {
+            if (format == ExcludeClipboardHistory) continue;
+            try
+            {
+                object? value = live.GetData(format, false);
+                if (value is null) continue;
+                if (value is MemoryStream stream) value = new MemoryStream(stream.ToArray());
+                copy.SetData(format, false, value);
+                any = true;
+            }
+            catch (Exception error) when (error is ExternalException or NotSupportedException
+                or InvalidOperationException or ArgumentException or System.Runtime.Serialization.SerializationException) { }
+        }
+        if (!any) return null;
+        copy.SetData(ExcludeClipboardHistory, false, new MemoryStream([0, 0, 0, 0]));
+        return copy;
     }
 
     private static bool HasTarget(Native.Target target) => target.Window != 0 && target.Focus != 0
