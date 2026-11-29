@@ -315,5 +315,10 @@ private final class DefaultTrackProgressTracker: @unchecked Sendable {
 @MainActor
 protocol MeetingCapturing: AnyObject {
     func start(directory: URL, startOffset: TimeInterval, onFailure: @escaping @Sendable (MeetingEngineError) -> Void) async throws -> AsyncThrowingStream<MeetingChunk, Error>
+    func flushForSleep()
     func stop() async
+}
+
+extension MeetingCapturing {
+    func flushForSleep() {}
 }

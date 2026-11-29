@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OSLog
 
@@ -90,16 +91,52 @@ actor MeetingSessionStore {
         return try? decoder.decode(MeetingDocument.self, from: data)
     }
 
+    private static let stagedTextName = ".Transcript-final.txt"
+
+    static func isComplete(_ document: MeetingDocument) -> Bool {
+        document.finishedAt != nil && document.recoveredChunkCount == 0 &&
+            (document.transcription != nil || !document.model.isEmpty || !document.segments.isEmpty)
+    }
+
     static func writeDocument(_ document: MeetingDocument, directory: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        try privateWrite(encoder.encode(document), to: directory.appendingPathComponent("Transcript.json"))
+        let json = try encoder.encode(document)
+        let text = Data(MeetingTranscriptBuilder.text(for: document).utf8)
+        let jsonURL = directory.appendingPathComponent("Transcript.json")
+        let textURL = directory.appendingPathComponent("Transcript.txt")
+        if isComplete(document) {
+            // The atomic JSON replacement commits the result. After that, recovery can publish
+            // the staged text without decoding audio, even if we die before the rename or cleanup.
+            try privateWrite(text, to: directory.appendingPathComponent(stagedTextName))
+        } else {
+            try privateWrite(text, to: textURL)
+        }
         if let recording = document.recording {
             try privateWrite(encoder.encode(recording), to: directory.appendingPathComponent("RecordingMetadata.json"))
         }
-        try privateWrite(Data(MeetingTranscriptBuilder.text(for: document).utf8), to: directory.appendingPathComponent("Transcript.txt"))
+        try privateWrite(json, to: jsonURL)
+        if isComplete(document) { try publishCommittedText(document, in: directory) }
     }
+
+    static func publishCommittedText(_ document: MeetingDocument, in directory: URL) throws {
+        let staged = directory.appendingPathComponent(stagedTextName)
+        let text = directory.appendingPathComponent("Transcript.txt")
+        if FileManager.default.fileExists(atPath: staged.path) {
+            // The staging file disappears in the same operation that publishes the text.
+            guard rename(staged.path, text.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } else if !FileManager.default.fileExists(atPath: text.path) {
+            try privateWrite(Data(MeetingTranscriptBuilder.text(for: document).utf8), to: text)
+        } else if let existing = try? String(contentsOf: text, encoding: .utf8),
+                  existing.split(separator: "\n", omittingEmptySubsequences: false).dropFirst(4).first == "Transcript pending." {
+            // Older builds committed JSON first and could leave the original pending text.
+            try privateWrite(Data(MeetingTranscriptBuilder.text(for: document).utf8), to: text)
+        }
+    }
+
 }
 
 /// Turns saved recordings into speaker-labelled transcripts, one at a time, after capture.
@@ -113,6 +150,7 @@ actor MeetingPostProcessor {
     /// Recordings being processed right now. An actor still interleaves at every `await`,
     /// so a second request for the same recording must be refused, not run alongside the first.
     private var inFlight: Set<String> = []
+    private static let cleanupSuffix = ".transcript-committed"
 
     init(root: URL, workRoot: URL, engine: any MeetingTranscribing) {
         self.root = root
@@ -125,9 +163,50 @@ actor MeetingPostProcessor {
         let folders = (try? FileManager.default.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: nil)) ?? []
         return folders.compactMap { folder -> (URL, Date)? in
             guard let marker = MeetingSessionStore.readMarker(in: folder), marker.sessionID != active,
-                  marker.attempts < Self.maxAttempts else { return nil }
+                  marker.attempts < Self.maxAttempts, completedDocument(for: marker) == nil else { return nil }
             return (folder, marker.startedAt)
         }.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+
+    /// Recovery runs even on a Mac where the speech model is unavailable.
+    func reconcileCompletedTranscripts() {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: nil)) ?? []
+        for folder in folders {
+            let name = folder.lastPathComponent
+            if name.hasSuffix(Self.cleanupSuffix), UUID(uuidString: String(name.dropLast(Self.cleanupSuffix.count))) != nil {
+                try? FileManager.default.removeItem(at: folder)
+            } else if !inFlight.contains(name), let marker = MeetingSessionStore.readMarker(in: folder),
+                      let document = completedDocument(for: marker) {
+                do {
+                    try MeetingSessionStore.publishCommittedText(document, in: sessionDirectory(for: marker))
+                    cleanCapture(folder)
+                } catch {
+                    Self.log.error("meeting_committed_text_recovery_failed")
+                }
+            }
+        }
+    }
+
+    private nonisolated func sessionDirectory(for marker: PendingRecording) -> URL {
+        root.appendingPathComponent(marker.sessionFolder, isDirectory: true)
+    }
+
+    private nonisolated func completedDocument(for marker: PendingRecording) -> MeetingDocument? {
+        guard let document = MeetingSessionStore.readDocument(in: sessionDirectory(for: marker)),
+              document.sessionID == marker.sessionID, MeetingSessionStore.isComplete(document) else { return nil }
+        return document
+    }
+
+    private func cleanCapture(_ directory: URL) {
+        // A crash during recursive removal may delete Session.json before the audio. Rename first
+        // so the next launch can finish the cleanup without depending on the marker.
+        let tombstone = directory.appendingPathExtension(String(Self.cleanupSuffix.dropFirst()))
+        do {
+            try FileManager.default.moveItem(at: directory, to: tombstone)
+            try FileManager.default.removeItem(at: tombstone)
+        } catch {
+            Self.log.error("meeting_committed_capture_cleanup_deferred")
+        }
     }
 
     /// Re-queues a recording whose audio was parked in `Recovery Audio` after repeated transient failures
@@ -136,7 +215,8 @@ actor MeetingPostProcessor {
     func requeueParkedRecovery(in sessionDirectory: URL) throws -> URL? {
         let recovery = sessionDirectory.appendingPathComponent("Recovery Audio", isDirectory: true)
         guard FileManager.default.fileExists(atPath: recovery.path),
-              var document = MeetingSessionStore.readDocument(in: sessionDirectory) else { return nil }
+              var document = MeetingSessionStore.readDocument(in: sessionDirectory),
+              !MeetingSessionStore.isComplete(document) else { return nil }
         let files = ((try? FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "caf" || $0.pathExtension == "json" }
         guard !files.isEmpty else { return nil }
@@ -170,14 +250,20 @@ actor MeetingPostProcessor {
         guard var marker = MeetingSessionStore.readMarker(in: captureDirectory) else { throw MeetingEngineError.invalidFile }
         guard inFlight.insert(captureDirectory.lastPathComponent).inserted else { throw MeetingEngineError.busy }
         defer { inFlight.remove(captureDirectory.lastPathComponent) }
-        let sessionDirectory = root.appendingPathComponent(marker.sessionFolder, isDirectory: true)
+        let sessionDirectory = sessionDirectory(for: marker)
         try MeetingSessionStore.privateDirectory(sessionDirectory)
         var document = MeetingSessionStore.readDocument(in: sessionDirectory)
             ?? MeetingDocument(version: 3, sessionID: marker.sessionID, startedAt: marker.startedAt, finishedAt: nil, model: "",
                                segments: [], recoveredChunkCount: 0, incomplete: true, notes: [],
                                recording: RecordingMetadata(recordingID: marker.sessionID.uuidString))
+        guard document.sessionID == marker.sessionID else { throw MeetingEngineError.invalidFile }
+        if MeetingSessionStore.isComplete(document) {
+            try MeetingSessionStore.publishCommittedText(document, in: sessionDirectory)
+            cleanCapture(captureDirectory)
+            return sessionDirectory.appendingPathComponent("Transcript.txt")
+        }
         let chunks = MeetingAudioAssembler.chunks(in: captureDirectory)
-        // Already transcribed and only the empty capture folder was left behind: never overwrite a finished transcript.
+        // A prior build may have parked audio, then exited before removing an empty capture folder.
         if document.finishedAt != nil, chunks.isEmpty {
             try? FileManager.default.removeItem(at: captureDirectory)
             return sessionDirectory.appendingPathComponent("Transcript.txt")
@@ -253,10 +339,13 @@ actor MeetingPostProcessor {
             }
             // Text is durable before the only copy of the audio is removed.
             try MeetingSessionStore.writeDocument(document, directory: sessionDirectory)
-            try? FileManager.default.removeItem(at: captureDirectory)
+            cleanCapture(captureDirectory)
             Self.log.notice("meeting_transcribe_done session=\(marker.sessionID.uuidString, privacy: .public) audio_s=\(audioSeconds, privacy: .public) segments=\(document.segments.count, privacy: .public)")
             return sessionDirectory.appendingPathComponent("Transcript.txt")
         } catch {
+            // Failure after the commit leaves the staged text and audio for recovery. Never park
+            // this recording or increment decode attempts after the successful JSON write.
+            if completedDocument(for: marker) != nil { throw error }
             if error is CancellationError || Task.isCancelled {
                 Self.log.notice("meeting_transcribe_cancelled session=\(marker.sessionID.uuidString, privacy: .public) preserved=true")
                 throw CancellationError()
@@ -302,9 +391,15 @@ actor MeetingPostProcessor {
                   now.timeIntervalSince(finished) > Double(days) * 86_400,
                   FileManager.default.fileExists(atPath: audio.path) else { continue }
             try? FileManager.default.removeItem(at: audio)
+            guard !FileManager.default.fileExists(atPath: audio.path) else { continue }
             var updated = document
             updated.audioFiles = nil
-            try? MeetingSessionStore.writeDocument(updated, directory: folder)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            if let json = try? encoder.encode(updated) {
+                try? MeetingSessionStore.privateWrite(json, to: folder.appendingPathComponent("Transcript.json"))
+            }
         }
     }
 

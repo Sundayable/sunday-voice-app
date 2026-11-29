@@ -8,6 +8,7 @@ import OSLog
 final class ScreenMeetingCapture: MeetingCapturing {
     private var stream: SCStream?
     private var output: MeetingCaptureOutput?
+    private var sleeping = false
 
     func start(directory: URL, startOffset: TimeInterval, onFailure: @escaping @Sendable (MeetingEngineError) -> Void) async throws -> AsyncThrowingStream<MeetingChunk, Error> {
         try Task.checkCancellation()
@@ -55,8 +56,14 @@ final class ScreenMeetingCapture: MeetingCapturing {
             self.output = nil
             throw error
         }
-        output.startWatchdog()
+        if sleeping { output.flushForSleep() }
+        else { output.startWatchdog() }
         return pair.stream
+    }
+
+    func flushForSleep() {
+        sleeping = true
+        output?.flushForSleep()
     }
 
     func stop() async {
@@ -132,18 +139,28 @@ private final class MeetingCaptureOutput: NSObject, SCStreamOutput, SCStreamDele
         }
     }
 
+    func flushForSleep() {
+        // The workspace notification can be followed immediately by suspension. Drain accepted
+        // callbacks and close both files before returning to the notification center.
+        queue.sync { finishOnQueue() }
+    }
+
     func finish() async {
         await withCheckedContinuation { continuation in
             queue.async {
-                self.watchdog?.cancel(); self.watchdog = nil
-                do {
-                    for source in Array(self.writers.keys) { try self.close(source: source, emit: self.accepting) }
-                    self.accepting = false
-                    self.continuation.finish()
-                } catch { self.fail(error) }
+                self.finishOnQueue()
                 continuation.resume()
             }
         }
+    }
+
+    private func finishOnQueue() {
+        watchdog?.cancel(); watchdog = nil
+        do {
+            for source in Array(writers.keys) { try close(source: source, emit: accepting) }
+            accepting = false
+            continuation.finish()
+        } catch { fail(error) }
     }
 
     func startWatchdog() {

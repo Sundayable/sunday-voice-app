@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Combine
 import Foundation
@@ -20,17 +21,26 @@ public final class LocalMeetingService: ObservableObject {
     /// The most recently completed transcript. `lastSavedURL` is set as soon as a recording is safe on disk.
     @Published public private(set) var lastTranscriptURL: URL?
     public var recordingContext: RecordingMeetingContext?
+    public var onRecordingSaved: (() -> Void)?
+    public var onTranscriptReady: ((URL) -> Void)?
     /// Keep a compact copy of each source beside the transcript after it is written.
     public var keepsAudio = false
     public var audioRetentionDays = 30
     public let transcriptDirectory: URL
     public let modelDirectory: URL
 
-    public static var defaultTranscriptDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SundayVoice/Meetings", isDirectory: true)
+    private static var defaultSupportDirectory: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true ? "SundayVoice.dev" : "SundayVoice"
+        return support.appendingPathComponent(folder, isDirectory: true)
     }
+
+    public static var defaultTranscriptDirectory: URL {
+        defaultSupportDirectory.appendingPathComponent("Meetings", isDirectory: true)
+    }
+
     public static var defaultModelDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SundayVoice/MeetingModels", isDirectory: true)
+        defaultSupportDirectory.appendingPathComponent("MeetingModels", isDirectory: true)
     }
 
     private let transcriber: any MeetingTranscribing
@@ -52,13 +62,16 @@ public final class LocalMeetingService: ObservableObject {
     private var failure: String?
     private var interruptions = 0
     private var gapStartedAt: TimeInterval?
+    private var gapWrite: Task<Void, Never>?
+    private let workspaceNotifications: NotificationCenter
+    private let beginTranscriptionActivity: @MainActor () -> () -> Void
     private let retryDelay: TimeInterval
 
     public convenience init(transcriptDirectory: URL? = nil, modelDirectory: URL? = nil, workDirectory: URL? = nil) {
         let modelDirectory = modelDirectory ?? Self.defaultModelDirectory
         self.init(transcriber: WhisperMeetingTranscriber(directory: modelDirectory), transcriptDirectory: transcriptDirectory ?? Self.defaultTranscriptDirectory,
                   modelDirectory: modelDirectory,
-                  workRoot: workDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SundayVoice/MeetingCapture"),
+                  workRoot: workDirectory ?? Self.defaultSupportDirectory.appendingPathComponent("MeetingCapture", isDirectory: true),
                   captureFactory: {
                       if #available(macOS 15.0, *) { return ScreenMeetingCapture() }
                       return UnavailableMeetingCapture()
@@ -66,13 +79,21 @@ public final class LocalMeetingService: ObservableObject {
     }
 
     init(transcriber: any MeetingTranscribing, transcriptDirectory: URL, modelDirectory: URL, workRoot: URL,
-         captureFactory: @escaping @MainActor () -> any MeetingCapturing, retryDelay: TimeInterval = 1) {
+         captureFactory: @escaping @MainActor () -> any MeetingCapturing, retryDelay: TimeInterval = 1,
+         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         beginTranscriptionActivity: @escaping @MainActor () -> () -> Void = {
+             let process = ProcessInfo.processInfo
+             let activity = process.beginActivity(options: .idleSystemSleepDisabled, reason: "Transcribing saved meeting audio")
+             return { process.endActivity(activity) }
+         }) {
         self.transcriber = transcriber
         self.transcriptDirectory = transcriptDirectory
         self.modelDirectory = modelDirectory
         self.workRoot = workRoot
         self.captureFactory = captureFactory
         self.retryDelay = retryDelay
+        self.workspaceNotifications = workspaceNotifications
+        self.beginTranscriptionActivity = beginTranscriptionActivity
         self.modelReady = transcriber.assetsAvailable
         self.speakerModelReady = transcriber.speakerAssetsAvailable
         self.processor = MeetingPostProcessor(root: transcriptDirectory, workRoot: workRoot, engine: transcriber)
@@ -130,6 +151,7 @@ public final class LocalMeetingService: ObservableObject {
         phase = .preparing
         failure = nil
         interruptions = 0
+        gapStartedAt = nil
         captureWarning = nil
         lastSavedURL = nil
         segments = []
@@ -139,19 +161,25 @@ public final class LocalMeetingService: ObservableObject {
             let store = try MeetingSessionStore(root: transcriptDirectory, workRoot: workRoot, context: recordingContext)
             self.store = store
             activeSession = store.sessionID
-            let capture = ResilientMeetingCapture(factory: captureFactory, retryDelay: retryDelay) { [weak self] state in
+            let startedAt = Date()
+            let capture = ResilientMeetingCapture(factory: captureFactory, retryDelay: retryDelay,
+                                                  workspaceNotifications: workspaceNotifications) { [weak self] state in
                 guard let self, self.operation == token else { return }
                 switch state {
                 case .interrupted:
                     self.interruptions += 1
-                    self.gapStartedAt = self.elapsedSeconds
+                    self.gapStartedAt = max(0, Date().timeIntervalSince(startedAt))
                     self.phase = .recovering
                     self.statusMessage = "Audio interrupted — reconnecting automatically. Keep this meeting open."
                     self.captureWarning = self.statusMessage
                 case .resumed:
                     if let start = self.gapStartedAt {
-                        let end = self.elapsedSeconds
-                        Task { try? await store.recordGap(from: start, to: end) }
+                        let end = max(start, Date().timeIntervalSince(startedAt))
+                        let previousWrite = self.gapWrite
+                        self.gapWrite = Task {
+                            await previousWrite?.value
+                            try? await store.recordGap(from: start, to: end)
+                        }
                     }
                     self.gapStartedAt = nil
                     self.phase = .recording
@@ -177,7 +205,6 @@ public final class LocalMeetingService: ObservableObject {
             self.startup = nil
             phase = captureWarning == nil ? .recording : .recovering
             statusMessage = captureWarning ?? "Recording on this Mac — microphone + Mac audio"
-            let startedAt = Date()
             clock = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(500))
@@ -241,11 +268,13 @@ public final class LocalMeetingService: ObservableObject {
         await capture?.stop()
         await consumer?.value
         consumer = nil
+        await gapWrite?.value
+        gapWrite = nil
         var saved = false
         if let store {
             do {
                 lastSavedURL = try await store.finishRecording(incomplete: failure != nil || interruptions > 0,
-                    note: failure ?? (interruptions > 0 ? "Audio capture was interrupted \(interruptions) time(s) and automatically resumed. Gaps may be missing from this transcript." : nil))
+                    note: failure ?? (interruptions > 0 && gapStartedAt == nil ? "Audio capture was interrupted \(interruptions) time(s) and automatically resumed. Gaps may be missing from this transcript." : nil))
                 saved = true
             } catch { failure = MeetingEngineError.saveFailed.localizedDescription }
         }
@@ -256,14 +285,20 @@ public final class LocalMeetingService: ObservableObject {
         statusMessage = failure ?? (hadSession ? (transcriber.assetsAvailable ? "Recording saved. The transcript is being written on this Mac."
                                                                              : "Recording saved. Set up the speech model to get the transcript.")
                                                : "Meeting audio stays on this Mac.")
-        if saved { startTranscription() }
+        if saved {
+            onRecordingSaved?()
+            startTranscription()
+        }
     }
 
     // MARK: - After the meeting
 
     /// Picks up every saved recording that has no transcript yet, including ones left by a quit or crash.
     /// Call at launch; it is also run after each recording and after model setup.
-    public func resumePendingTranscriptions() { startTranscription() }
+    public func resumePendingTranscriptions() {
+        Task { await processor.reconcileCompletedTranscripts() }
+        startTranscription()
+    }
 
     /// Clears in-session deferrals and retries pending offline transcriptions immediately.
     public func retryFailedTranscriptions() {
@@ -297,6 +332,9 @@ public final class LocalMeetingService: ObservableObject {
     }
 
     private func drain(_ run: UUID) async {
+        guard !Task.isCancelled else { transcriptionTask = nil; return }
+        let endActivity = beginTranscriptionActivity()
+        defer { endActivity() }
         var failed = 0
         while !Task.isCancelled, transcriptionRun == run {
             let waiting = processor.pending(excluding: activeSession).filter { !deferred.contains($0) }
@@ -311,7 +349,9 @@ public final class LocalMeetingService: ObservableObject {
                         self.transcription = .running(progress: detail.fraction, pending: count, detail: detail)
                     }
                 }
+                guard !Task.isCancelled else { break }
                 lastTranscriptURL = url
+                onTranscriptReady?(url)
                 if phase == .idle || phase == .failed {
                     lastSavedURL = url
                     segments = MeetingSessionStore.readDocument(in: url.deletingLastPathComponent())?.segments ?? []
@@ -344,9 +384,7 @@ public final class LocalMeetingService: ObservableObject {
 
     /// Stops offline work without touching saved audio; it resumes at the next launch.
     public func cancelTranscription() {
-        transcriptionRun = UUID()
         transcriptionTask?.cancel()
-        transcriptionTask = nil
         if case .running = transcription { transcription = .idle }
     }
 
@@ -387,6 +425,8 @@ public final class LocalMeetingService: ObservableObject {
             let run = UUID()
             transcriptionRun = run
             transcription = .running(progress: 0, pending: 1, detail: MeetingTranscriptionProgress(fraction: 0, totalAudioSeconds: seconds))
+            let endActivity = beginTranscriptionActivity()
+            defer { endActivity() }
             let keep = keepsAudio
             let url = try await processor.processDetailed(directory, keepAudio: keep) { [weak self] detail in
                 Task { @MainActor in

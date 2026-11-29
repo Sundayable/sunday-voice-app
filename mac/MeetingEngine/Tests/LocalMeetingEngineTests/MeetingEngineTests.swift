@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import XCTest
 @testable import LocalMeetingEngine
@@ -327,13 +328,60 @@ final class MeetingStoreTests: XCTestCase {
         engine.resumeRecognize()
         let url = try await first.value
         XCTAssertEqual(engine.recognizeCalls, 1)
-        // A stale marker for the finished recording must not turn its transcript into "no speech".
+        // Model the crash between publication and cleanup: both the marker and raw audio survive.
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try marker.write(to: directory.appendingPathComponent(PendingRecording.fileName))
-        let again = try await processor.process(directory, keepAudio: false) { _ in }
-        XCTAssertEqual(again, url)
-        XCTAssertEqual(MeetingSessionStore.readDocument(in: url.deletingLastPathComponent())?.segments.count, 1)
+        try TestAudio.chunk(in: directory, source: .system, start: 0, seconds: 2)
+        let text = Data("Manually edited final transcript.".utf8)
+        try text.write(to: url)
+        let jsonURL = url.deletingPathExtension().appendingPathExtension("json")
+        let json = try Data(contentsOf: jsonURL)
+        let restartEngine = FakeEngine(ready: false)
+        let restarted = MeetingPostProcessor(root: transcripts, workRoot: work, engine: restartEngine)
+        XCTAssertTrue(restarted.pending().isEmpty)
+        await restarted.reconcileCompletedTranscripts()
+        XCTAssertEqual(restartEngine.loadCalls, 0)
+        XCTAssertEqual(restartEngine.recognizeCalls, 0)
+        XCTAssertEqual(try Data(contentsOf: url), text)
+        XCTAssertEqual(try Data(contentsOf: jsonURL), json)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testCommittedJSONRepublishesTextAfterCrashWithoutDecoding() async throws {
+        let store = try MeetingSessionStore(root: transcripts, workRoot: work)
+        try TestAudio.chunk(in: store.captureDirectory, source: .system, start: 0, seconds: 2)
+        let url = try await store.finishRecording(incomplete: false)
+        let placeholder = try Data(contentsOf: url)
+        let processed = MeetingPostProcessor(root: transcripts, workRoot: work, engine: FakeEngine())
+        let markerURL = store.captureDirectory.appendingPathComponent(PendingRecording.fileName)
+        let marker = try Data(contentsOf: markerURL)
+        _ = try await processed.process(store.captureDirectory, keepAudio: false) { _ in }
+        let finalText = try Data(contentsOf: url)
+        let jsonURL = url.deletingPathExtension().appendingPathExtension("json")
+        let finalJSON = try Data(contentsOf: jsonURL)
+        for hasStagedText in [true, false] {
+            try FileManager.default.createDirectory(at: store.captureDirectory, withIntermediateDirectories: true)
+            try marker.write(to: markerURL)
+            try TestAudio.chunk(in: store.captureDirectory, source: .system, start: 0, seconds: 2)
+            try placeholder.write(to: url)
+            if hasStagedText {
+                let staged = store.sessionDirectory.appendingPathComponent(".Transcript-final.txt")
+                try finalText.write(to: staged)
+            }
+            let engine = FakeEngine(ready: false)
+            let restarted = MeetingPostProcessor(root: transcripts, workRoot: work, engine: engine)
+            let repaired = try await restarted.process(store.captureDirectory, keepAudio: false) { _ in }
+            XCTAssertEqual(repaired, url)
+            XCTAssertEqual(engine.loadCalls, 0)
+            XCTAssertEqual(try Data(contentsOf: url), finalText)
+            XCTAssertEqual(try Data(contentsOf: jsonURL), finalJSON)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.captureDirectory.path))
+        }
+        let tombstone = store.captureDirectory.appendingPathExtension("transcript-committed")
+        try FileManager.default.createDirectory(at: tombstone, withIntermediateDirectories: false)
+        try TestAudio.chunk(in: tombstone, source: .system, start: 0, seconds: 1)
+        await processed.reconcileCompletedTranscripts()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tombstone.path))
     }
 
     func testMissingModelIsNotCountedAsAFailedAttempt() async throws {
@@ -649,6 +697,98 @@ final class LocalMeetingServiceTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("transcripts").path).count, 1)
     }
 
+    func testSleepNotificationFlushesBothSourcesBeforeReturningAndWakeReconnects() async throws {
+        let notifications = NotificationCenter()
+        let capture = FakeCapture()
+        let service = makeService(FakeEngine(), capture, notifications: notifications)
+        try await service.start()
+        capture.sleepFlushSources = [.microphone, .system]
+
+        notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(capture.sleepFlushCalls, 1)
+        XCTAssertEqual(capture.diskChunks, 2)
+        XCTAssertEqual(service.phase, .recovering)
+        try await Task.sleep(for: .milliseconds(35))
+        XCTAssertEqual(capture.startCalls, 1)
+
+        notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await waitUntil { capture.startCalls == 2 && service.phase == .recording }
+        try capture.emit(.microphone)
+        await service.stop()
+        await service.waitForTranscription()
+        let document = try XCTUnwrap(transcripts().first)
+        XCTAssertTrue(document.incomplete)
+        XCTAssertTrue(document.notes.contains { $0.hasPrefix("Audio capture gap:") })
+        XCTAssertEqual(Set(document.segments.map(\.source)), Set(MeetingAudioSource.allCases))
+        notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertEqual(capture.startCalls, 2)
+    }
+
+    func testStopWhileAwaitingWakeFinishesWithoutRestartingCapture() async throws {
+        let notifications = NotificationCenter()
+        let capture = FakeCapture()
+        let service = makeService(FakeEngine(), capture, notifications: notifications)
+        try await service.start()
+        capture.sleepFlushSources = [.microphone]
+        notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+        await service.stop()
+        notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+        await service.waitForTranscription()
+        XCTAssertEqual(capture.startCalls, 1)
+        XCTAssertEqual(capture.sleepFlushCalls, 1)
+        XCTAssertTrue(try XCTUnwrap(transcripts().first).incomplete)
+    }
+
+    func testIdleSleepActivityCoversTranscriptionAndEndsOnSuccessOrCancellation() async throws {
+        for cancel in [false, true] {
+            let engine = FakeEngine(holdRecognize: true)
+            let capture = FakeCapture()
+            var activity: [String] = []
+            var finished: [URL] = []
+            let service = makeService(engine, capture, beginActivity: {
+                activity.append("begin")
+                return { activity.append("end") }
+            })
+            service.onRecordingSaved = { activity.append("saved") }
+            service.onTranscriptReady = { finished.append($0) }
+            try await service.start()
+            XCTAssertTrue(activity.isEmpty)
+            try capture.emit(.system)
+            await service.stop()
+            try await waitUntil { engine.recognizeWaiting }
+            XCTAssertEqual(activity, ["saved", "begin"])
+            if cancel { service.cancelTranscription() }
+            engine.resumeRecognize()
+            await service.waitForTranscription()
+            XCTAssertEqual(activity, ["saved", "begin", "end"])
+            if cancel {
+                XCTAssertTrue(finished.isEmpty)
+                XCTAssertEqual(service.pendingTranscriptionCount, 1)
+            } else {
+                XCTAssertEqual(finished, [try XCTUnwrap(service.lastSavedURL)])
+            }
+        }
+    }
+
+    func testFailedTranscriptionReleasesIdleSleepActivity() async throws {
+        let engine = FakeEngine(failures: 1)
+        let capture = FakeCapture()
+        var active = 0
+        var launches = 0
+        let service = makeService(engine, capture, beginActivity: {
+            active += 1
+            launches += 1
+            return { active -= 1 }
+        })
+        try await service.start()
+        try capture.emit(.microphone)
+        await service.stop()
+        await service.waitForTranscription()
+        XCTAssertEqual(launches, 1)
+        XCTAssertEqual(active, 0)
+        XCTAssertEqual(service.transcription, .failed(pending: 1))
+    }
+
     func testUserSystemStopIsNeverAutomaticallyRestartedAndWhatWasRecordedIsTranscribed() async throws {
         let capture = FakeCapture()
         let service = makeService(FakeEngine(), capture)
@@ -699,10 +839,13 @@ final class LocalMeetingServiceTests: XCTestCase {
         XCTAssertTrue(MeetingEngineError.captureError(NSError(domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain", code: -3821)).canResumeCapture)
     }
 
-    private func makeService(_ engine: FakeEngine, _ capture: FakeCapture) -> LocalMeetingService {
+    private func makeService(_ engine: FakeEngine, _ capture: FakeCapture,
+                             notifications: NotificationCenter = NotificationCenter(),
+                             beginActivity: @escaping @MainActor () -> () -> Void = { {} }) -> LocalMeetingService {
         LocalMeetingService(transcriber: engine, transcriptDirectory: root.appendingPathComponent("transcripts"),
                             modelDirectory: root.appendingPathComponent("models"), workRoot: root.appendingPathComponent("work"),
-                            captureFactory: { capture }, retryDelay: 0.005)
+                            captureFactory: { capture }, retryDelay: 0.005,
+                            workspaceNotifications: notifications, beginTranscriptionActivity: beginActivity)
     }
     private func transcripts() throws -> [MeetingDocument] {
         let folder = root.appendingPathComponent("transcripts")
@@ -834,6 +977,9 @@ private final class FakeCapture: MeetingCapturing {
     var startCalls = 0
     var stopCalls = 0
     var flushSources: [MeetingAudioSource] = []
+    var sleepFlushSources: [MeetingAudioSource] = []
+    private(set) var sleepFlushCalls = 0
+    var diskChunks: Int { MeetingAudioAssembler.chunks(in: directory).count }
     var holdStart = false
     var startWaiting: Bool { startContinuation != nil }
     private var startContinuation: CheckedContinuation<Void, Never>?
@@ -878,6 +1024,11 @@ private final class FakeCapture: MeetingCapturing {
         }
     }
     func fail(_ reason: MeetingEngineError = .captureFailed) { continuation?.finish(throwing: reason); onFailure?(reason) }
+    func flushForSleep() {
+        sleepFlushCalls += 1
+        for source in sleepFlushSources { try? emit(source) }
+        continuation?.finish()
+    }
     func stop() async {
         stopCalls += 1
         for source in flushSources { try? emit(source) }

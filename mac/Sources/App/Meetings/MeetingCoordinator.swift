@@ -119,6 +119,9 @@ final class MeetingCoordinator: ObservableObject {
     var onShowSettings: () -> Void = {}
     var onManualPresentation: () -> Void = {}
     var onCalendarSynchronized: () -> Void = {}
+    var onRecordingSaved: () -> Void = {}
+    var onTranscriptReady: (URL) -> Void = { _ in }
+    var openTranscript: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var isBusy: Bool { operationInProgress || phase == .preparing || phase == .recording || phase == .recovering || phase == .finalizing }
     /// A download would add something: the speech model or voice separation is missing.
     var needsModelSetup: Bool { !modelReady || !speakerModelReady }
@@ -215,6 +218,16 @@ final class MeetingCoordinator: ObservableObject {
         autoStopEnabled = defaults.object(forKey: Self.autoStopPreferenceKey) as? Bool ?? true
         keepAudioEnabled = defaults.object(forKey: Self.keepAudioPreferenceKey) as? Bool ?? false
         self.service.keepsAudio = keepAudioEnabled
+        if let local = service as? LocalMeetingService {
+            local.onRecordingSaved = { [weak self] in
+                guard let self, !self.shuttingDown else { return }
+                self.onRecordingSaved()
+            }
+            local.onTranscriptReady = { [weak self] url in
+                guard let self, !self.shuttingDown else { return }
+                self.onTranscriptReady(url)
+            }
+        }
         synchronize()
         subscription = service.meetingChanges.receive(on: DispatchQueue.main).sink { [weak self] in self?.synchronize() }
         detector.onCandidate = { [weak self] candidate in self?.receiveCandidate(candidate) }
@@ -545,6 +558,15 @@ final class MeetingCoordinator: ObservableObject {
         } else {
             statusMessage = "Your transcripts folder is created after the first meeting."
         }
+    }
+
+    func openCompletedMeeting(folder: String) {
+        let meetingFolderPattern = #"^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}_[0-9A-Fa-f]{8}$"#
+        guard folder.range(of: meetingFolderPattern, options: .regularExpression) == folder.startIndex..<folder.endIndex else { return }
+        let url = transcriptDirectory.appendingPathComponent(folder, isDirectory: true)
+            .appendingPathComponent("Transcript.txt")
+        guard FileManager.default.fileExists(atPath: url.path), RecordingMetadataStore.isFinalized(url) else { return }
+        openTranscript(url)
     }
 
     private func present(_ kind: MeetingPanelKind, userInitiated: Bool = false) {

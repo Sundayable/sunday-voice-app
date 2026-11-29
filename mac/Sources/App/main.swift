@@ -137,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setUpUpdater()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         configureMeetings()
+        UNUserNotificationCenter.current().delegate = updateReminder
         buildMenu(); hud.prepare(); render(.idle)
         languageObserver = NotificationCenter.default.addObserver(forName: .uiLanguageDidChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -860,6 +861,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.openSettings()
         }
         meetings.onManualPresentation = { [weak self] in self?.settingsWindow?.close() }
+        meetings.onRecordingSaved = { [weak self] in self?.updateReminder.prepareMeetingNotifications() }
+        meetings.onTranscriptReady = { [weak self] in self?.updateReminder.postMeetingNotification(for: $0) }
+        updateReminder.openMeetingForNotification = { [weak self] in self?.meetings.openCompletedMeeting(folder: $0) }
         meetings.googleCalendar.loginHint = { [weak self] in self?.auth.user?.email }
         meetings.onCalendarSynchronized = { [weak self] in
             guard let self, self.settingsModel?.watchEnabled == true else { return }
@@ -970,7 +974,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String ?? ""
         guard !key.isEmpty, !key.hasPrefix("REPLACE") else { return }
         configureUpdateReminder()
-        UNUserNotificationCenter.current().delegate = updateReminder
         let driver = SundayVoiceUpdateDriver(reminder: updateReminder)
         let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: updateReminder)
         updateReminder.reconnectToInstaller = { [weak updater] in updater?.checkForUpdatesInBackground() }

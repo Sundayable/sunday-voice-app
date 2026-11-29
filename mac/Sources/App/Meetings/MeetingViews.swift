@@ -313,9 +313,6 @@ struct MeetingPanelView: View {
                                 .font(Theme.label(11))
                                 .foregroundStyle(Theme.muted(scheme))
                         }
-                        Text(L("meeting.result.closeAnytime"))
-                            .font(Theme.text(11)).foregroundStyle(Theme.muted(scheme))
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel([summary.progressLabel, summary.etaLabel].filter { !$0.isEmpty }.joined(separator: ", "))

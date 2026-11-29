@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OSLog
 
@@ -23,11 +24,16 @@ final class ResilientMeetingCapture: MeetingCapturing {
     private var terminalFailure: (@Sendable (MeetingEngineError) -> Void)?
     private var opening: Task<AsyncThrowingStream<MeetingChunk, Error>, Error>?
     private var closing: Task<Void, Never>?
+    private let workspaceNotifications: NotificationCenter
+    private var sleepObservers: [NSObjectProtocol] = []
+    private var wakeSignal: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
 
     init(factory: @escaping @MainActor () -> any MeetingCapturing, retryDelay: TimeInterval = 1,
-         retryLimit: Int = 5, onRecovery: @escaping @MainActor (MeetingCaptureRecovery) -> Void) {
+         retryLimit: Int = 5, workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         onRecovery: @escaping @MainActor (MeetingCaptureRecovery) -> Void) {
         self.factory = factory; self.retryDelay = retryDelay; self.retryLimit = retryLimit
         self.onRecovery = onRecovery
+        self.workspaceNotifications = workspaceNotifications
     }
 
     func start(directory: URL, startOffset: TimeInterval,
@@ -35,7 +41,14 @@ final class ResilientMeetingCapture: MeetingCapturing {
         stopped = false
         terminalFailure = onFailure
         let began = ProcessInfo.processInfo.systemUptime
-        var stream = try await open(directory: directory, offset: startOffset)
+        observeSleep()
+        let initialStream: AsyncThrowingStream<MeetingChunk, Error>
+        do { initialStream = try await open(directory: directory, offset: startOffset).stream }
+        catch {
+            removeSleepObservers()
+            throw error
+        }
+        var stream = initialStream
         let pair = AsyncThrowingStream<MeetingChunk, Error>.makeStream(bufferingPolicy: .bufferingOldest(12))
         runner = Task { [self] in
             var attempts = 0
@@ -56,16 +69,28 @@ final class ResilientMeetingCapture: MeetingCapturing {
                 if ProcessInfo.processInfo.systemUptime - healthySince >= 60 { attempts = 0 }
                 var opened = false
                 while !stopped && attempts < retryLimit {
+                    await waitForWake()
+                    guard !stopped else { break }
                     attempts += 1
                     log.notice("capture_retry attempt=\(attempts, privacy: .public)")
                     waiting = true
                     do { try await Task.sleep(for: .seconds(min(15, retryDelay * pow(2, Double(attempts - 1))))) }
                     catch { waiting = false; break }
                     waiting = false
+                    await waitForWake()
                     guard !stopped else { break }
                     do {
-                        stream = try await open(directory: directory, offset: startOffset + ProcessInfo.processInfo.systemUptime - began)
+                        let result = try await open(directory: directory, offset: startOffset + ProcessInfo.processInfo.systemUptime - began)
+                        stream = result.stream
+                        let openingGeneration = result.generation
                         guard !stopped else { await closeCapture(); break }
+                        if self.generation != openingGeneration {
+                            // Sleep retired this opening. Drain its flushed chunks on the next
+                            // loop and reconnect after wake without spending a retry.
+                            attempts -= 1
+                            opened = true
+                            break
+                        }
                         announced = false
                         healthySince = ProcessInfo.processInfo.systemUptime
                         onRecovery(.resumed)
@@ -86,7 +111,8 @@ final class ResilientMeetingCapture: MeetingCapturing {
         return pair.stream
     }
 
-    private func open(directory: URL, offset: TimeInterval) async throws -> AsyncThrowingStream<MeetingChunk, Error> {
+    private func open(directory: URL, offset: TimeInterval) async throws
+        -> (stream: AsyncThrowingStream<MeetingChunk, Error>, generation: UUID) {
         let token = UUID(); generation = token
         let next = factory(); capture = next
         let task = Task {
@@ -100,7 +126,44 @@ final class ResilientMeetingCapture: MeetingCapturing {
         }
         opening = task
         defer { opening = nil }
-        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        let stream = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        return (stream, token)
+    }
+
+    private func observeSleep() {
+        sleepObservers = [
+            workspaceNotifications.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushForSleep() }
+            },
+            workspaceNotifications.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.signalWake() }
+            }
+        ]
+    }
+
+    func flushForSleep() {
+        guard !stopped, wakeSignal == nil else { return }
+        wakeSignal = AsyncStream<Void>.makeStream()
+        generation = UUID()
+        capture?.flushForSleep()
+        announceInterruption()
+    }
+
+    private func signalWake() {
+        wakeSignal?.continuation.finish()
+        wakeSignal = nil
+    }
+
+    private func waitForWake() async {
+        while let signal = wakeSignal, !stopped {
+            for await _ in signal.stream {}
+        }
+    }
+
+    private func removeSleepObservers() {
+        for observer in sleepObservers { workspaceNotifications.removeObserver(observer) }
+        sleepObservers.removeAll()
+        signalWake()
     }
 
     private func announceInterruption() {
@@ -116,6 +179,7 @@ final class ResilientMeetingCapture: MeetingCapturing {
 
     func stop() async {
         stopped = true
+        removeSleepObservers()
         generation = UUID()
         if waiting { runner?.cancel() }
         if let opening { opening.cancel(); _ = try? await opening.value }
