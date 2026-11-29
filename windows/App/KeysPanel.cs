@@ -65,11 +65,13 @@ internal sealed class ShortcutBox : Panel
         Invalidate();
     }
 
-    internal void Record()
+    internal void Record(string? text = null)
     {
+        prompt.Text = text ?? Get("keys.capture.prompt");
         recording = true;
         caps.Visible = idle.Visible = change.Visible = false;
-        prompt.Visible = hint.Visible = cancel.Visible = true;
+        prompt.Visible = cancel.Visible = true;
+        hint.Visible = text is null;
         AccessibleName = prompt.Text;
         Arrange();
         Invalidate();
@@ -127,6 +129,9 @@ internal sealed class KeysPanel : FlowLayoutPanel
     private readonly Label testStatus;
     private readonly FlowLayoutPanel testRow;
     private (VoiceAction Action, bool Extra)? recording;
+    private bool mouseOnly;
+    private ShortcutBox? mouseBox;
+    private Label? mouseStatus;
     private bool testing;
     private Shortcut? offered;
 
@@ -200,6 +205,7 @@ internal sealed class KeysPanel : FlowLayoutPanel
             if (!voice.SignedIn) english.Controls.Add(Ui.Small(Get("keys.locked.signInNote"), Inner, size: 9f));
         }
         Controls.Add(english);
+        Controls.Add(MouseCard());
 
         Controls.Add(status);
         Controls.Add(move);
@@ -236,6 +242,38 @@ internal sealed class KeysPanel : FlowLayoutPanel
         Controls.Add(restore);
     }
 
+    /// Explains which physical side button is which and assigns one by pressing it.
+    private Card MouseCard()
+    {
+        var card = new Card(width);
+        card.Controls.Add(Ui.Row(Ui.CardTitle(Get("mouse.title"), Inner - 180), new ModeBadge(Get("badge.freeAndPro"), false)));
+        card.Controls.Add(Ui.Small(Get("mouse.explain"), Inner, size: 9.5f));
+        if (Native.MouseButtonCount() < 5) card.Controls.Add(Ui.Small("!  " + Get("mouse.noSideButtons"), Inner, Theme.Text, 9.5f));
+        mouseBox = new ShortcutBox(Inner);
+        mouseBox.Show(voice.Settings.Get(VoiceAction.Dictate, true));
+        mouseBox.Pick += (_, _) => StartRecording(VoiceAction.Dictate, true, mouse: true);
+        mouseBox.Cancel += (_, _) => StopRecording();
+        card.Controls.Add(mouseBox);
+        var assign = new BrandButton(Get("mouse.assign"), ButtonKind.Ghost, (_, _) => StartRecording(VoiceAction.Dictate, true, mouse: true));
+        var remove = new BrandButton(Get("keys.remove"), ButtonKind.Link, (_, _) => Save(VoiceAction.Dictate, true, null, announce: false))
+        {
+            Tag = (VoiceAction.Dictate, true), Visible = voice.Settings.Get(VoiceAction.Dictate, true) is not null
+        };
+        remove.Margin = new Padding(6, 12, 0, 0);
+        card.Controls.Add(Ui.Row(assign, remove));
+        mouseStatus = Ui.Status(Inner);
+        card.Controls.Add(mouseStatus);
+        return card;
+    }
+
+    private void Refresh(VoiceAction action, bool extra, bool tested = false)
+    {
+        var shortcut = voice.Settings.Get(action, extra);
+        bool locked = action == VoiceAction.English && !voice.IsPro;
+        boxes[(action, extra)].Show(shortcut, tested, locked);
+        if (action == VoiceAction.Dictate && extra) mouseBox?.Show(shortcut);
+    }
+
     private ShortcutBox BoxFor(VoiceAction action, bool extra, int boxWidth, bool locked)
     {
         var box = new ShortcutBox(boxWidth);
@@ -263,23 +301,26 @@ internal sealed class KeysPanel : FlowLayoutPanel
         return stack;
     }
 
-    private void StartRecording(VoiceAction action, bool extra)
+    private void StartRecording(VoiceAction action, bool extra, bool mouse = false)
     {
         if (voice.Hooks is not { } hooks) return;
         StopRecording();
         testing = false;
         recording = (action, extra);
+        mouseOnly = mouse;
         HideMove();
         Ui.SetStatus(status, null, true);
-        boxes[(action, extra)].Record();
+        if (mouse && mouseBox is not null) { mouseBox.Record(Get("mouse.prompt")); Ui.SetStatus(mouseStatus!, null, true); }
+        else boxes[(action, extra)].Record();
         hooks.BeginCapture();
     }
 
     private void StopRecording()
     {
         voice.Hooks?.CancelCapture();
-        if (recording is { } r) boxes[r].Show(voice.Settings.Get(r.Action, r.Extra), isLocked: r.Action == VoiceAction.English && !voice.IsPro);
+        if (recording is { } r) Refresh(r.Action, r.Extra);
         recording = null;
+        mouseOnly = false;
     }
 
     private void StartTest()
@@ -303,7 +344,7 @@ internal sealed class KeysPanel : FlowLayoutPanel
             if (shortcut == voice.Settings.Get(VoiceAction.Dictate, false) || shortcut == voice.Settings.Get(VoiceAction.Dictate, true))
             {
                 Ui.SetStatus(testStatus, Get("keys.test.ok"), true);
-                boxes[(VoiceAction.Dictate, false)].Show(voice.Settings.Get(VoiceAction.Dictate, false), tested: true);
+                Refresh(VoiceAction.Dictate, false, tested: true);
                 voice.KeyTested();
                 return;
             }
@@ -318,18 +359,29 @@ internal sealed class KeysPanel : FlowLayoutPanel
         }
         if (recording is not { } target) return;
         recording = null;
+        bool mouse = mouseOnly;
+        mouseOnly = false;
+        var line = mouse ? mouseStatus! : status;
         if (shortcut is null)
         {
-            boxes[target].Show(voice.Settings.Get(target.Action, target.Extra));
-            if (timedOut) Ui.SetStatus(status, Get("keys.capture.timeout"), false);
+            Refresh(target.Action, target.Extra);
+            if (timedOut) Ui.SetStatus(line, Get("keys.capture.timeout"), false);
+            return;
+        }
+        if (mouse && shortcut.Value.Mouse == 0)
+        {
+            Refresh(target.Action, target.Extra);
+            Ui.SetStatus(line, Get("mouse.notMouse"), false);
             return;
         }
         HandleShortcut(target.Action, target.Extra, shortcut.Value);
+        if (mouse && voice.Settings.Get(target.Action, target.Extra) == shortcut)
+            Ui.SetStatus(line, Format("mouse.assigned", shortcut.Value.Display), true);
     }
 
     private void HandleShortcut(VoiceAction action, bool extra, Shortcut shortcut)
     {
-        boxes[(action, extra)].Show(voice.Settings.Get(action, extra));
+        Refresh(action, extra);
         if (shortcut.Problem() is { } problem) { Ui.SetStatus(status, Get(problem), false); return; }
         foreach (var other in boxes.Keys)
         {
@@ -350,7 +402,7 @@ internal sealed class KeysPanel : FlowLayoutPanel
             voice.Settings.Set(from.Item1, from.Item2, null);
             HideMove();
             Save(to.Action, to.Extra, shortcut, announce: true);
-            boxes[from].Show(null);
+            Refresh(from.Item1, from.Item2);
         }));
         move.Controls.Add(new BrandButton(Get("keys.cancel"), ButtonKind.Link, (_, _) => { HideMove(); Ui.SetStatus(status, null, true); }));
         move.Visible = true;
@@ -366,7 +418,7 @@ internal sealed class KeysPanel : FlowLayoutPanel
     {
         voice.Settings.Set(action, extra, shortcut);
         voice.ApplyShortcuts();
-        boxes[(action, extra)].Show(shortcut);
+        Refresh(action, extra);
         foreach (var remove in Controls.OfType<FlowLayoutPanel>().SelectMany(Descendants).OfType<BrandButton>())
             if (remove.Tag is (VoiceAction a, bool e) && a == action && e == extra) remove.Visible = shortcut is not null;
         if (announce && shortcut is { } s) Ui.SetStatus(status, Format("keys.capture.confirmedHold", s.Display), true);
@@ -394,7 +446,7 @@ internal sealed class KeysPanel : FlowLayoutPanel
         if (TaskDialog.ShowDialog(FindForm()!, page) != restore) return;
         voice.Settings.RestoreDefaultShortcuts();
         voice.ApplyShortcuts();
-        foreach (var (key, box) in boxes) box.Show(voice.Settings.Get(key.Item1, key.Item2), isLocked: key.Item1 == VoiceAction.English && !voice.IsPro);
+        foreach (var key in boxes.Keys.ToList()) Refresh(key.Item1, key.Item2);
         foreach (var remove in Controls.OfType<FlowLayoutPanel>().SelectMany(Descendants).OfType<BrandButton>())
             if (remove.Tag is (VoiceAction, bool)) remove.Visible = false;
         Ui.SetStatus(status, Format("keys.capture.saved", voice.Settings.Get(VoiceAction.Dictate, false)?.Display ?? ""), true);

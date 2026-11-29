@@ -60,6 +60,7 @@ internal sealed class VoiceTray : ApplicationContext
         tray.ContextMenuStrip = new ContextMenuStrip { Renderer = new BrandRenderer(), ShowImageMargin = false, Font = Theme.Body(10f) };
         tray.ContextMenuStrip.Opening += (_, e) => { BuildMenu(); e.Cancel = false; };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
+        UpdateTooltip();
         duration.Tick += (_, _) => StopRecording();
         try
         {
@@ -75,9 +76,14 @@ internal sealed class VoiceTray : ApplicationContext
             OpenAtLogin = true;
             Save();
         }
+        // First launch after an install or update: show what the keys and mouse button are.
+        bool updated = Settings.LastVersion != Settings.VersionText;
+        Settings.LastVersion = Settings.VersionText;
+        if (updated) Save();
         invoker.BeginInvoke(async () =>
         {
             if (!Settings.OnboardingDone) OpenOnboarding();
+            else if (updated) OpenSettings(0);
             if (cloud.HasSession) await RefreshAsync();
         });
     }
@@ -96,6 +102,18 @@ internal sealed class VoiceTray : ApplicationContext
     {
         if (Hooks is not null) Hooks.Bindings = [.. Settings.Bindings()];
         if (save) Save();
+        UpdateTooltip();
+    }
+
+    /// Tray tooltip: "Sunday Voice · Ctrl + Win 길게 누르기 · 마우스 옆 버튼 (뒤로, X1)" (Windows limit 127 characters).
+    private void UpdateTooltip()
+    {
+        if (tray is null) return;
+        var parts = new List<string> { "Sunday Voice" };
+        if (Settings.Get(VoiceAction.Dictate, false) is { Mouse: 0 } key) parts.Add(Cards.Hold(key));
+        if (Cards.MouseFor(Settings) is { } mouse) parts.Add(mouse.Display);
+        string text = string.Join(" · ", parts);
+        tray.Text = text.Length > 127 ? text[..127] : text;
     }
 
     internal void SetAutoEnter(VoiceAction action, bool value)
@@ -476,6 +494,12 @@ internal sealed class VoiceTray : ApplicationContext
         menu.Items.Add(new ToolStripLabel("Sunday Voice") { Font = Theme.Display(12f), Margin = new Padding(8, 8, 8, 0) });
         menu.Items.Add(new ToolStripLabel(Korean ? state : state.ToUpperInvariant()) { Font = Theme.Label(7.8f), ForeColor = Theme.Muted, Margin = new Padding(8, 0, 8, 0) });
         menu.Items.Add(new ToolStripLabel(Account?.Identity.Email ?? Get(InCloud ? "mode.status.proCloud" : "mode.status.freeLocal")) { ForeColor = Theme.Muted, Margin = new Padding(8, 0, 8, 6) });
+        menu.Items.Add(new ToolStripSeparator());
+        foreach (var (label, value, pane) in Cards.SummaryRows(this))
+        {
+            var row = menu.Items.Add($"{label}:  {value}", null, (_, _) => OpenSettings(pane));
+            row.ToolTipText = Get("keys.change");
+        }
         menu.Items.Add(new ToolStripSeparator());
         if (IsPro) menu.Items.Add(Get(InCloud ? "mode.switch.toLocal" : "mode.switch.toProCloud"), null, (_, _) => SetMode(!InCloud));
         else menu.Items.Add(Get("mode.status.freeLocalUpgrade"), null, async (_, _) => await UpgradeAsync());

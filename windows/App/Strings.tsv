@@ -88,8 +88,8 @@ hud.preparing	One moment	잠깐만요
 hud.processing	Finishing	정리 중
 hud.speak	Speak	말하세요
 keyname.mouseMiddle	Mouse middle button	마우스 가운데 버튼
-keyname.mouseSide1	Mouse side button (Back)	마우스 옆 버튼 (뒤로)
-keyname.mouseSide2	Mouse side button (Forward)	마우스 옆 버튼 (앞으로)
+keyname.mouseSide1	Mouse side button (Back, X1)	마우스 옆 버튼 (뒤로, X1)
+keyname.mouseSide2	Mouse side button (Forward, X2)	마우스 옆 버튼 (앞으로, X2)
 keyname.rightAlt	Right Alt	오른쪽 Alt
 keyname.rightCtrl	Right Ctrl	오른쪽 Ctrl
 keys.add	Add key or button	키 또는 버튼 추가
@@ -165,6 +165,13 @@ mode.status.freeLocalUpgrade	Using Free Local Mode · Upgrade to Pro	무료 로�
 mode.status.proCloud	Using Pro Cloud Mode	Pro 클라우드 모드로 쓰는 중
 mode.switch.toLocal	Switch to Free Local Mode	무료 로컬 모드로 전환
 mode.switch.toProCloud	Switch to Pro Cloud Mode	Pro 클라우드 모드로 전환
+mouse.assign	Press a button to assign	버튼 눌러서 지정
+mouse.assigned	Assigned: {0}	지정됨: {0}
+mouse.explain	Most mice have two side buttons under your thumb. Back (X1) is the one nearer your wrist, and Forward (X2) is nearer the front. Sunday Voice uses only the button you assign; the other keeps working as usual.	대부분의 마우스는 엄지 쪽에 옆 버튼이 두 개 있어요. 손목에 가까운 쪽이 뒤로(X1), 앞쪽이 앞으로(X2)예요. Sunday Voice는 지정한 버튼만 받아쓰기에 쓰고, 다른 버튼은 원래대로 작동해요.
+mouse.noSideButtons	Windows doesn't see side buttons on this mouse. You can still use a keyboard shortcut.	Windows에서 이 마우스의 옆 버튼을 찾지 못했어요. 키보드 단축키는 그대로 쓸 수 있어요.
+mouse.notMouse	That was a keyboard key. Press a mouse button instead.	키보드 키를 눌렀어요. 마우스 버튼을 눌러 주세요.
+mouse.prompt	Press the mouse button you want to use now. Press Esc to cancel.	쓰고 싶은 마우스 버튼을 지금 눌러 주세요. 취소하려면 Esc를 누르세요.
+mouse.title	Mouse buttons	마우스 버튼
 ob.back	Back	뒤로
 ob.continue	Continue	계속
 ob.done.body	Click any text box, hold your key, talk, and let go. Sunday Voice sits in the system tray by the clock. Change keys anytime in Settings → Keys.	아무 입력창이나 클릭하고 키를 누른 채 말하고 놓으세요. Sunday Voice는 시계 옆 시스템 트레이에 있고, 설정 → 키 설정에서 언제든 키를 바꿀 수 있어요.
@@ -190,6 +197,7 @@ ob.mic.heard	Heard you.	잘 들려요.
 ob.mic.quiet	Nothing yet — check the input in Sound settings.	아직 안 들려요. 소리 설정에서 입력 장치를 확인해 주세요.
 ob.mic.soundSettings	Sound settings	소리 설정
 ob.mic.title	Say something	아무 말이나 해 보세요
+ob.perm.granted	On	켜짐
 ob.perm.mic.title	Microphone	마이크
 ob.perm.mic.why	Hears you only while you hold your key.	키를 누르고 있을 때만 들어요.
 ob.pro.body	Cloud dictation, real-time AI cleanup and Dictate in English are included in Pro ($19/month USD). Or switch to Free Local Mode with no subscription.	Pro(월 $19 USD)에는 클라우드 받아쓰기, 실시간 AI 다듬기, 영어로 받아쓰기가 포함되어 있어요. 구독 없이 무료 로컬 모드로 전환할 수도 있어요.
@@ -240,6 +248,8 @@ settings.language.note	Dictation always recognizes Korean and English together, 
 settings.language.title	App display language	앱 화면 언어
 settings.mic.default	Default microphone (Windows)	기본 마이크 (Windows 설정)
 settings.openAtLogin	Open when I sign in to Windows	Windows에 로그인할 때 열기
+settings.overview	Overview	한눈에 보기
+settings.overview.body	Your current keys and settings. Select Change to edit one.	지금 쓰는 키와 설정이에요. 바꾸기를 누르면 수정할 수 있어요.
 settings.sectionUpdates	Updates	업데이트
 settings.updates.manual	Sunday Voice checks for updates only when you ask, so Free Local Mode never connects to the internet on its own.	업데이트는 직접 확인할 때만 찾아요. 그래서 무료 로컬 모드는 스스로 인터넷에 연결하지 않아요.
 settings.version	Sunday Voice for Windows Beta {0}	Sunday Voice Windows 베타 {0}
@@ -252,6 +262,17 @@ stats.sectionTitle	Anonymous usage stats	익명 사용 통계
 stats.termsLink	Terms of Service	이용약관
 stats.toggleBody	Off by default. Sends only app version, local or Pro mode, daily dictation count, error codes, and setup step completion using a random ID you can reset anytime.	기본값은 꺼짐이에요. 언제든 재설정할 수 있는 익명 ID로 앱 버전, 로컬/Pro 모드, 일일 받아쓰기 횟수, 오류 코드, 초기 설정 완료 단계만 보내요.
 stats.toggleTitle	Share anonymous usage stats	익명 사용 통계 보내기
+summary.english	Dictate in English	영어로 받아쓰기
+summary.hold	Hold {0}	{0} 길게 누르기
+summary.howBoth	Hold {0} or {1} while you speak, then let go to type.	{0} 또는 {1} — 둘 중 하나를 누른 채 말하고 떼면 입력돼요.
+summary.howOne	Hold {0} while you speak, then let go to type.	{0} — 누른 채 말하고 떼면 입력돼요.
+summary.key	Dictation key	받아쓰기 키
+summary.mode	Mode	모드
+summary.mouse	Mouse button	마우스 버튼
+summary.noKey	No dictation key is set yet. Choose one in Keys.	아직 받아쓰기 키가 없어요. 키 설정에서 골라 주세요.
+summary.none	None	없음
+summary.off	Off	꺼짐
+summary.title	How to use it	이렇게 쓰면 돼요
 updates.body	Optional product news and release notes from Sundayable Inc., never auto-subscribed on Google sign-in.	Sundayable Inc.에서 보내는 제품 소식과 릴리스 노트로, Google 로그인 시 자동으로 구독되지 않아요.
 updates.consentCheckbox	I agree to receive Sunday Voice product updates and release notes by email from Sundayable Inc. I can unsubscribe anytime via the link in any email.	Sundayable Inc.로부터 Sunday Voice 제품 업데이트와 릴리스 노트 이메일을 받는 데 동의해요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
 updates.emailPlaceholder	you@example.com	이메일 주소
