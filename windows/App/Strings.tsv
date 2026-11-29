@@ -1,0 +1,59 @@
+Title	Sunday Voice for Windows · Beta	Sunday Voice Windows 베타
+Guide	Hold Ctrl+Shift+F9 and speak. Release to paste at the cursor. Each dictation lasts up to 30 seconds.	Ctrl+Shift+F9를 누른 채 말하세요. 키를 놓으면 커서 위치에 입력해요. 한 번에 최대 30초까지 받아써요.
+TryHere	Try dictating here	여기에서 받아쓰기를 테스트해 보세요
+Free	Free Local Mode	무료 로컬 모드
+Pro	Pro Cloud	Pro 클라우드
+Download	Download speech model (148 MB)	음성 인식 모델 받기 (148 MB)
+ModelNeeded	Download the speech model to start using Free Local Mode.	무료 로컬 모드를 쓰려면 음성 인식 모델을 받아 주세요.
+Downloading	Downloading the speech model · {0}%	음성 인식 모델 받는 중 · {0}%
+DownloadFailed	Couldn’t download the speech model. Check your connection and try again.	음성 인식 모델을 받지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.
+ModelReady	Speech model ready. You can dictate offline.	음성 인식 모델을 받았어요. 오프라인에서도 받아쓸 수 있어요.
+SideButton	Mouse side button	마우스 옆 버튼
+Off	Off	끔
+Back	Back	뒤로
+Forward	Forward	앞으로
+SignIn	Sign in with Google	Google로 로그인
+SignInBrowser	Finish signing in with Google in your browser, then return here.	브라우저에서 Google 로그인을 마친 뒤 이 창으로 돌아와 주세요.
+CancelSignIn	Cancel sign-in	로그인 취소
+SignInFailed	Couldn’t sign in. Try signing in with Google again.	로그인하지 못했어요. Google 로그인을 다시 시도해 주세요.
+SignOut	Sign out	로그아웃
+SignedOut	Signed out. Free Local Mode is active.	로그아웃했어요. 무료 로컬 모드를 쓰고 있어요.
+Refresh	Refresh account	계정 상태 확인
+Checkout	Get Pro (US$19/month)	Pro 시작하기 (월 US$19)
+CheckoutOpened	After checkout, select Refresh account.	결제를 마치면 계정 상태 확인을 눌러 주세요.
+CloudNeeded	Sign in with a Pro or eligible team account to use Pro Cloud.	Pro 또는 사용 권한이 있는 팀 계정으로 로그인하면 Pro 클라우드를 쓸 수 있어요.
+ConsentNeeded	Sign in again and review the cloud consent in your browser.	다시 로그인하고 브라우저에서 클라우드 이용 동의 내용을 확인해 주세요.
+Recording	Listening…	듣는 중…
+Working	Transcribing…	텍스트로 바꾸는 중…
+Ready	Ready	준비 완료
+Inserted	Dictation pasted.	받아쓴 내용을 입력했어요.
+LocalFallback	Pro Cloud is unavailable for this account. This dictation ran locally.	이 계정에서 Pro 클라우드를 쓸 수 없어 이번 받아쓰기는 기기에서 처리했어요.
+CopyInstead	The paste destination changed or was unavailable. You can copy the last dictation here.	입력 위치가 바뀌었거나 붙여 넣을 수 없어요. 여기에서 마지막 받아쓰기를 복사할 수 있어요.
+CopyLast	Copy last dictation	마지막 받아쓰기 복사
+Copied	Copied.	복사했어요.
+NoSpeech	No speech was recognized. Try speaking in Korean or English.	말소리를 인식하지 못했어요. 한국어 또는 영어로 다시 말해 주세요.
+MicFailed	Couldn’t open the microphone. Check your default input device and Windows microphone settings.	마이크를 열지 못했어요. Windows 기본 입력 장치와 마이크 설정을 확인해 주세요.
+MicSettings	Microphone settings	마이크 설정
+HookFailed	Couldn’t enable the dictation shortcuts. Restart Sunday Voice to try again.	받아쓰기 단축키를 켜지 못했어요. Sunday Voice를 다시 열어 주세요.
+NetworkFailed	Couldn’t reach the service. Check your connection and try again.	서비스에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.
+DictationFailed	Couldn’t transcribe that recording. Try again.	녹음 내용을 텍스트로 바꾸지 못했어요. 다시 시도해 주세요.
+Quota	Your cloud dictation limit was reached. Switch to Free Local Mode to keep dictating.	클라우드 받아쓰기 한도에 도달했어요. 무료 로컬 모드로 바꾸면 계속 쓸 수 있어요.
+ShareStats	Share anonymous usage stats	익명 사용 통계 공유
+StatsDetails	Only dictation counts, app version, mode, date and a random ID are shared.	받아쓰기 횟수, 앱 버전, 모드, 날짜, 무작위 ID만 공유해요.
+ResetStats	Reset random ID	무작위 ID 재설정
+ResetDone	Random ID reset.	무작위 ID를 재설정했어요.
+Updates	Get product updates	업데이트 소식 받기
+Email	Email address	이메일 주소
+UpdatesConsent	I agree to receive Sunday Voice product updates and release notes by email from Sundayable Inc. I can unsubscribe anytime via the link in any email.	Sundayable Inc.로부터 Sunday Voice 제품 업데이트와 릴리스 노트 이메일을 받는 데 동의해요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
+UpdatesContact	Sundayable Inc. · 4711 Yonge Street, 10th Floor, Toronto, ON M2N 6K8, Canada · hello@sundayable.com	Sundayable Inc. · 4711 Yonge Street, 10th Floor, Toronto, ON M2N 6K8, Canada · hello@sundayable.com
+Subscribe	Subscribe	구독하기
+Subscribed	Subscribed. You can unsubscribe anytime via the link in any email.	등록했어요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
+SubscribeFailed	Couldn’t subscribe. Check the email address and try again.	등록하지 못했어요. 이메일 주소를 확인하고 다시 시도해 주세요.
+CheckUpdates	Check for app updates	앱 업데이트 확인
+UpdateAvailable	Windows Beta {0} is available. Open the official install page?	Windows 베타 {0} 버전이 나왔어요. 공식 설치 페이지를 열까요?
+UpToDate	You’re using the latest Windows Beta.	최신 Windows 베타를 쓰고 있어요.
+Privacy	Privacy and terms	개인정보 처리방침 및 이용약관
+Open	Open Sunday Voice	Sunday Voice 열기
+Quit	Quit	종료
+DictationTab	Dictation	받아쓰기
+AccountTab	Account and privacy	계정 및 개인정보
