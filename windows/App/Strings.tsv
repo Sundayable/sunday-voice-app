@@ -1,59 +1,262 @@
-Title	Sunday Voice for Windows · Beta	Sunday Voice Windows 베타
-Guide	Hold Ctrl+Shift+F9 and speak. Release to paste at the cursor. Each dictation lasts up to 30 seconds.	Ctrl+Shift+F9를 누른 채 말하세요. 키를 놓으면 커서 위치에 입력해요. 한 번에 최대 30초까지 받아써요.
-TryHere	Try dictating here	여기에서 받아쓰기를 테스트해 보세요
-Free	Free Local Mode	무료 로컬 모드
-Pro	Pro Cloud	Pro 클라우드
-Download	Download speech model (148 MB)	음성 인식 모델 받기 (148 MB)
-ModelNeeded	Download the speech model to start using Free Local Mode.	무료 로컬 모드를 쓰려면 음성 인식 모델을 받아 주세요.
-Downloading	Downloading the speech model · {0}%	음성 인식 모델 받는 중 · {0}%
-DownloadFailed	Couldn’t download the speech model. Check your connection and try again.	음성 인식 모델을 받지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.
-ModelReady	Speech model ready. You can dictate offline.	음성 인식 모델을 받았어요. 오프라인에서도 받아쓸 수 있어요.
-SideButton	Mouse side button	마우스 옆 버튼
-Off	Off	끔
+AccountTab	Account and privacy	계정 및 개인정보
 Back	Back	뒤로
-Forward	Forward	앞으로
-SignIn	Sign in with Google	Google로 로그인
-SignInBrowser	Finish signing in with Google in your browser, then return here.	브라우저에서 Google 로그인을 마친 뒤 이 창으로 돌아와 주세요.
 CancelSignIn	Cancel sign-in	로그인 취소
-SignInFailed	Couldn’t sign in. Try signing in with Google again.	로그인하지 못했어요. Google 로그인을 다시 시도해 주세요.
-SignOut	Sign out	로그아웃
-SignedOut	Signed out. Free Local Mode is active.	로그아웃했어요. 무료 로컬 모드를 쓰고 있어요.
-Refresh	Refresh account	계정 상태 확인
+CheckUpdates	Check for app updates	앱 업데이트 확인
 Checkout	Get Pro (US$19/month)	Pro 시작하기 (월 US$19)
 CheckoutOpened	After checkout, select Refresh account.	결제를 마치면 계정 상태 확인을 눌러 주세요.
 CloudNeeded	Sign in with a Pro or eligible team account to use Pro Cloud.	Pro 또는 사용 권한이 있는 팀 계정으로 로그인하면 Pro 클라우드를 쓸 수 있어요.
 ConsentNeeded	Sign in again and review the cloud consent in your browser.	다시 로그인하고 브라우저에서 클라우드 이용 동의 내용을 확인해 주세요.
-Recording	Listening…	듣는 중…
-Working	Transcribing…	텍스트로 바꾸는 중…
-Ready	Ready	준비 완료
-Inserted	Dictation pasted.	받아쓴 내용을 입력했어요.
-LocalFallback	Pro Cloud is unavailable for this account. This dictation ran locally.	이 계정에서 Pro 클라우드를 쓸 수 없어 이번 받아쓰기는 기기에서 처리했어요.
+Copied	Copied.	복사했어요.
 CopyInstead	The paste destination changed or was unavailable. You can copy the last dictation here.	입력 위치가 바뀌었거나 붙여 넣을 수 없어요. 여기에서 마지막 받아쓰기를 복사할 수 있어요.
 CopyLast	Copy last dictation	마지막 받아쓰기 복사
-Copied	Copied.	복사했어요.
-NoSpeech	No speech was recognized. Try speaking in Korean or English.	말소리를 인식하지 못했어요. 한국어 또는 영어로 다시 말해 주세요.
+DictationFailed	Couldn’t transcribe that recording. Try again.	녹음 내용을 텍스트로 바꾸지 못했어요. 다시 시도해 주세요.
+DictationTab	Dictation	받아쓰기
+Download	Download speech model (148 MB)	음성 인식 모델 받기 (148 MB)
+DownloadFailed	Couldn’t download the speech model. Check your connection and try again.	음성 인식 모델을 받지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.
+Downloading	Downloading the speech model · {0}%	음성 인식 모델 받는 중 · {0}%
+Email	Email address	이메일 주소
+Forward	Forward	앞으로
+Free	Free Local Mode	무료 로컬 모드
+Guide	Hold Ctrl+Shift+F9 and speak. Release to paste at the cursor. Each dictation lasts up to 30 seconds.	Ctrl+Shift+F9를 누른 채 말하세요. 키를 놓으면 커서 위치에 입력해요. 한 번에 최대 30초까지 받아써요.
+HookFailed	Couldn’t enable the dictation shortcuts. Restart Sunday Voice to try again.	받아쓰기 단축키를 켜지 못했어요. Sunday Voice를 다시 열어 주세요.
+Inserted	Dictation pasted.	받아쓴 내용을 입력했어요.
+LocalFallback	Pro Cloud is unavailable for this account. This dictation ran locally.	이 계정에서 Pro 클라우드를 쓸 수 없어 이번 받아쓰기는 기기에서 처리했어요.
 MicFailed	Couldn’t open the microphone. Check your default input device and Windows microphone settings.	마이크를 열지 못했어요. Windows 기본 입력 장치와 마이크 설정을 확인해 주세요.
 MicSettings	Microphone settings	마이크 설정
-HookFailed	Couldn’t enable the dictation shortcuts. Restart Sunday Voice to try again.	받아쓰기 단축키를 켜지 못했어요. Sunday Voice를 다시 열어 주세요.
+ModelNeeded	Download the speech model to start using Free Local Mode.	무료 로컬 모드를 쓰려면 음성 인식 모델을 받아 주세요.
+ModelReady	Speech model ready. You can dictate offline.	음성 인식 모델을 받았어요. 오프라인에서도 받아쓸 수 있어요.
 NetworkFailed	Couldn’t reach the service. Check your connection and try again.	서비스에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.
-DictationFailed	Couldn’t transcribe that recording. Try again.	녹음 내용을 텍스트로 바꾸지 못했어요. 다시 시도해 주세요.
+NoSpeech	No speech was recognized. Try speaking in Korean or English.	말소리를 인식하지 못했어요. 한국어 또는 영어로 다시 말해 주세요.
+Off	Off	끔
+Open	Open Sunday Voice	Sunday Voice 열기
+Privacy	Privacy and terms	개인정보 처리방침 및 이용약관
+Pro	Pro Cloud	Pro 클라우드
+Quit	Quit	종료
 Quota	Your cloud dictation limit was reached. Switch to Free Local Mode to keep dictating.	클라우드 받아쓰기 한도에 도달했어요. 무료 로컬 모드로 바꾸면 계속 쓸 수 있어요.
-ShareStats	Share anonymous usage stats	익명 사용 통계 공유
-StatsDetails	Only dictation counts, app version, mode, date and a random ID are shared.	받아쓰기 횟수, 앱 버전, 모드, 날짜, 무작위 ID만 공유해요.
-ResetStats	Reset random ID	무작위 ID 재설정
+Ready	Ready	준비 완료
+Recording	Listening…	듣는 중…
+Refresh	Refresh account	계정 상태 확인
 ResetDone	Random ID reset.	무작위 ID를 재설정했어요.
+ResetStats	Reset random ID	무작위 ID 재설정
+ShareStats	Share anonymous usage stats	익명 사용 통계 공유
+SideButton	Mouse side button	마우스 옆 버튼
+SignIn	Sign in with Google	Google로 로그인
+SignInBrowser	Finish signing in with Google in your browser, then return here.	브라우저에서 Google 로그인을 마친 뒤 이 창으로 돌아와 주세요.
+SignInFailed	Couldn’t sign in. Try signing in with Google again.	로그인하지 못했어요. Google 로그인을 다시 시도해 주세요.
+SignOut	Sign out	로그아웃
+SignedOut	Signed out. Free Local Mode is active.	로그아웃했어요. 무료 로컬 모드를 쓰고 있어요.
+StatsDetails	Only dictation counts, app version, mode, date and a random ID are shared.	받아쓰기 횟수, 앱 버전, 모드, 날짜, 무작위 ID만 공유해요.
+Subscribe	Subscribe	구독하기
+SubscribeFailed	Couldn’t subscribe. Check the email address and try again.	등록하지 못했어요. 이메일 주소를 확인하고 다시 시도해 주세요.
+Subscribed	Subscribed. You can unsubscribe anytime via the link in any email.	등록했어요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
+Title	Sunday Voice for Windows · Beta	Sunday Voice Windows 베타
+TryHere	Try dictating here	여기에서 받아쓰기를 테스트해 보세요
+UpToDate	You’re using the latest Windows Beta.	최신 Windows 베타를 쓰고 있어요.
+UpdateAvailable	Windows Beta {0} is available. Open the official install page?	Windows 베타 {0} 버전이 나왔어요. 공식 설치 페이지를 열까요?
 Updates	Get product updates	업데이트 소식 받기
-Email	Email address	이메일 주소
 UpdatesConsent	I agree to receive Sunday Voice product updates and release notes by email from Sundayable Inc. I can unsubscribe anytime via the link in any email.	Sundayable Inc.로부터 Sunday Voice 제품 업데이트와 릴리스 노트 이메일을 받는 데 동의해요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
 UpdatesContact	Sundayable Inc. · 4711 Yonge Street, 10th Floor, Toronto, ON M2N 6K8, Canada · hello@sundayable.com	Sundayable Inc. · 4711 Yonge Street, 10th Floor, Toronto, ON M2N 6K8, Canada · hello@sundayable.com
-Subscribe	Subscribe	구독하기
-Subscribed	Subscribed. You can unsubscribe anytime via the link in any email.	등록했어요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
-SubscribeFailed	Couldn’t subscribe. Check the email address and try again.	등록하지 못했어요. 이메일 주소를 확인하고 다시 시도해 주세요.
-CheckUpdates	Check for app updates	앱 업데이트 확인
-UpdateAvailable	Windows Beta {0} is available. Open the official install page?	Windows 베타 {0} 버전이 나왔어요. 공식 설치 페이지를 열까요?
-UpToDate	You’re using the latest Windows Beta.	최신 Windows 베타를 쓰고 있어요.
-Privacy	Privacy and terms	개인정보 처리방침 및 이용약관
-Open	Open Sunday Voice	Sunday Voice 열기
-Quit	Quit	종료
-DictationTab	Dictation	받아쓰기
-AccountTab	Account and privacy	계정 및 개인정보
+Working	Transcribing…	텍스트로 바꾸는 중…
+badge.freeAndPro	Free Local & Pro	무료·로컬에서도 작동
+badge.proCloudOnly	Pro (Cloud) only	Pro (클라우드) 전용
+badge.proOnly	Pro only	Pro 전용
+billing.badge.free	Free	무료
+billing.badge.pro	Pro	Pro
+billing.badge.team	Team	팀 계정
+billing.freeLocalReadyNote	You can keep dictating in Free Local Mode right now without paying.	결제하지 않아도 지금 바로 무료 로컬 모드로 계속 받아쓸 수 있어요.
+billing.manage	Manage subscription	구독 관리
+billing.pro.activeBody	Cloud dictation (EN + KO), smart rewrite and Dictate in English are active.	클라우드 받아쓰기(영어·한국어), 스마트 문장 다듬기, 영어로 받아쓰기가 활성화되어 있어요.
+billing.pro.activeTitle	Sunday Voice Pro · ${0}/mo	Sunday Voice Pro · 월 ${0}
+billing.refresh	Refresh status	상태 새로고침
+billing.sectionTitle	SUBSCRIPTION	구독 플랜
+billing.upgrade.body	Unlock cloud dictation (EN + KO), real-time AI rewrite and Dictate in English. Free Local Mode stays free forever.	클라우드 받아쓰기(영어·한국어), 실시간 AI 다듬기, 영어로 받아쓰기를 이용할 수 있어요. 무료 로컬 모드는 계속 무료입니다.
+billing.upgrade.title	Upgrade to Pro · ${0}/month USD	Pro 업그레이드 · 월 ${0} USD
+billing.upgradeButton	Upgrade to Pro (${0}/mo)	Pro 시작하기 (월 ${0})
+byline	Built by	Built by
+dictation.localModelMissing	Local speech model isn’t downloaded yet.	로컬 음성 모델이 아직 다운로드되지 않았어요.
+error.connectionLost	Connection lost	연결이 끊겼어요
+error.noSpeech	No speech heard	말소리를 못 들었어요
+error.password	Won't paste into a password field	비밀번호 칸에는 붙이지 않아요
+error.subscriptionRequired	Pro ($19/mo) is needed for cloud dictation. Use Free Local Mode or upgrade.	클라우드 받아쓰기는 Pro(월 $19) 플랜이 필요해요. 로컬 모드를 쓰거나 업그레이드해 주세요.
+error.tooShort	Too short. Keep holding while you speak	너무 짧았어요. 누른 채로 말해 주세요
+hud.copied	Copied to clipboard	클립보드에 복사됨
+hud.done	Pasted	붙였어요
+hud.mode.bilingual	As spoken	원문
+hud.mode.english	English	영어
+hud.pending	Not pasted · copied to clipboard (Ctrl+V)	붙여넣기 실패 — 클립보드에 복사됨 (Ctrl+V)
+hud.preparing	One moment	잠깐만요
+hud.processing	Finishing	정리 중
+hud.speak	Speak	말하세요
+keyname.mouseMiddle	Mouse middle button	마우스 가운데 버튼
+keyname.mouseSide1	Mouse side button (Back)	마우스 옆 버튼 (뒤로)
+keyname.mouseSide2	Mouse side button (Forward)	마우스 옆 버튼 (앞으로)
+keyname.rightAlt	Right Alt	오른쪽 Alt
+keyname.rightCtrl	Right Ctrl	오른쪽 Ctrl
+keys.add	Add key or button	키 또는 버튼 추가
+keys.advanced	Extra keys and mouse buttons	추가 키 및 마우스 버튼
+keys.advanced.body	Add extra keys or mouse side buttons to any action.	원하는 기능에 추가 키나 마우스 측면 버튼을 더할 수 있어요.
+keys.advanced.proLockedNote	Extra keys for Pro actions are locked, while saved shortcuts stay stored and inactive.	Pro 기능의 추가 단축키는 잠겨 있고, 저장해 둔 단축키는 비활성 상태로 그대로 보관돼요.
+keys.autoEnter.chatOnlyHint	Chat apps only (Slack, Telegram, Discord, Messages, KakaoTalk, WhatsApp, Teams, ChatGPT, Claude).	채팅 앱에서만 작동해요 (Slack, Telegram, Discord, 메시지, 카카오톡, WhatsApp, Teams, ChatGPT, Claude 등).
+keys.autoEnter.emailDocsWarning	Blocked in email and document apps (Outlook, Notion, Word, Notepad, browsers) so unfinished drafts are never sent by mistake.	이메일·문서 앱(Outlook, Notion, Word, 메모장, 브라우저)에서는 실수로 전송되지 않도록 자동으로 꺼져 있어요.
+keys.autoEnter.toggle	Press Enter after pasting	놓으면 바로 Enter
+keys.body.onboarding	Keep Ctrl + Win, or press any key, mouse button, or combo you like.	기본 Ctrl + Win 키를 그대로 쓰거나 원하는 키, 마우스 버튼, 키 조합을 눌러 바꿀 수 있어요.
+keys.body.settings	Click any box below and press any key, mouse button, or combo to set it.	아래 상자를 클릭한 뒤 원하는 키, 마우스 버튼, 키 조합을 눌러 보세요.
+keys.cancel	Cancel	취소
+keys.capture.boxIdle	Click to pick any key, mouse button, or combo	클릭해서 키, 마우스 버튼, 조합 고르기
+keys.capture.cancel	Cancel	취소
+keys.capture.confirmedHold	All set. Hold {0} to talk.	이제 {0} 누르고 말하면 돼요.
+keys.capture.prompt	Press any key, mouse button, or combo now.	원하는 키, 마우스 버튼, 키 조합을 눌러 보세요.
+keys.capture.saved	Saved {0}.	{0} 설정을 저장했어요.
+keys.capture.subhint	Use one key, a mouse button, or two keys together. Press Esc to cancel.	키 하나, 마우스 버튼, 또는 두 키를 함께 누르세요. 취소하려면 Esc를 누르세요.
+keys.capture.timeout	No key pressed in 10 seconds. Try again.	10초 동안 입력이 없었어요. 다시 시도해 보세요.
+keys.change	Change	바꾸기
+keys.conflict.move	{0} is used by {1}. Move it here instead?	{0} 설정은 이미 {1} 기능에서 쓰고 있어요. 여기로 옮길까요?
+keys.conflict.moveButton	Move here	여기로 옮기기
+keys.hold	Hold	꾹 누르기
+keys.locked.english.input	내일 오전 디자인 리뷰 30분만 뒤로 미뤄도 괜찮을까요?	내일 오전 디자인 리뷰 30분만 뒤로 미뤄도 괜찮을까요?
+keys.locked.english.output	Could we push tomorrow morning's design review back by 30 minutes?	Could we push tomorrow morning's design review back by 30 minutes?
+keys.locked.inactiveTag	Inactive	비활성
+keys.locked.noKey	Start Pro to set a shortcut	Pro 시작 후 설정할 수 있어요
+keys.locked.previewLabel	Result preview	결과 예시
+keys.locked.signInNote	Signs in with Google first	Google 로그인 후 진행돼요
+keys.locked.storedInactive	Your saved shortcut stays on this PC as inactive and turns on automatically when you start Pro.	저장해 둔 단축키는 이 PC에 비활성 상태로 보관되며, Pro를 시작하면 자동으로 다시 켜져요.
+keys.pro.note	Included with Pro. Your key is ready whenever you upgrade.	Pro 전용 기능이에요. 업그레이드하면 이 키가 바로 작동해요.
+keys.remove	Remove	삭제
+keys.restore	Restore defaults	기본값 복원
+keys.restore.confirm	This restores Ctrl + Win and Ctrl + Win + Shift and removes any extra keys.	Ctrl + Win, Ctrl + Win + Shift로 되돌리고 추가한 키는 모두 삭제해요.
+keys.restore.confirmButton	Restore	복원
+keys.takenByApp	Another app already uses that shortcut. Pick a different key.	다른 앱에서 이미 쓰고 있는 단축키예요. 다른 키를 골라 주세요.
+keys.test.ok	Your key works.	잘 작동해요.
+keys.test.other	You pressed {0}. Use it for dictation instead?	{0} 키를 눌렀어요. 이걸로 받아쓰기할까요?
+keys.test.prompt	Press and hold your key now to test it.	지금 키를 꾹 눌러 작동하는지 확인해 보세요.
+keys.test.start	Test your key	키 작동 확인
+keys.test.useOther	Use {0}	{0} 사용
+keys.title.onboarding	Choose your keys	사용할 키 고르기
+keys.title.settings	Keys	키 설정
+keys.typingKey	That key is used for typing. Try a two-key combo, a function key (F1–F24), or a mouse side button.	이 키는 평소 글 쓸 때 필요해요. 두 키 조합이나 F1–F24 키, 마우스 옆 버튼을 써 보세요.
+menu.downloadLocalModel	Download local speech model (Free)	로컬 음성 모델 다운로드 (무료)
+menu.language.system	Follow system	시스템 따라감
+menu.listening.bilingual	Listening · as spoken	듣는 중 · 원문
+menu.listening.translate	Listening · English	듣는 중 · 영어로
+menu.quit	Quit {0}	{0} 종료
+menu.ready	Ready	준비됨
+menu.recent.copyLatest	Copy latest again	마지막 받아쓰기 다시 복사
+menu.settings	Settings…	설정…
+menu.setup	Setup…	설정 안내…
+menu.signOut	Sign out	로그아웃
+menu.updates	Check for Updates…	업데이트 확인…
+menu.upgradePro	Upgrade to Pro (Sign in)…	Pro 업그레이드 (로그인)…
+mode.dictate.detail	Types your Korean, English, or mixed speech, cleaned up.	한국어, 영어, 섞어 말한 내용을 깔끔하게 정리해 입력해요.
+mode.dictate.example	Um, 내일 client call은 3시예요 → 내일 client call은 3시예요.	어, 내일 client call은 3시예요 → 내일 client call은 3시예요.
+mode.dictate.name	Dictate	받아쓰기
+mode.english.detail	Talk in Korean, English, or both, and it types natural English.	한국어, 영어, 섞어 말해도 자연스러운 영어로 입력해요.
+mode.english.example	내일 3시로 옮길 수 있을까요 → Can we move it to 3 tomorrow?	내일 3시로 옮길 수 있을까요 → Can we move it to 3 tomorrow?
+mode.english.name	Dictate in English	영어로 받아쓰기
+mode.general.downloadModel	Download local speech model (Free)	로컬 음성 모델 다운로드 (무료)
+mode.general.downloadingModel	Downloading local speech model… {0}%	로컬 음성 모델 다운로드 중… {0}%
+mode.general.freeLocalNote	Dictation runs offline on this PC right now, and upgrading unlocks Pro Cloud.	지금 이 PC에서 오프라인으로 바로 받아쓸 수 있고, 업그레이드하면 Pro 클라우드도 쓸 수 있어요.
+mode.general.modelReady	Local speech model ready · Whisper base	로컬 음성 모델 준비됨 · Whisper base
+mode.general.proCloudNote	You can switch to offline Free Local Mode anytime with one click.	언제든 클릭 한 번으로 오프라인 무료 로컬 모드로 전환할 수 있어요.
+mode.general.proLocalNote	Dictation stays offline on this PC, and you can switch back to Pro Cloud anytime.	이 PC에서 오프라인으로만 받아쓰며, 언제든 다시 Pro 클라우드로 전환할 수 있어요.
+mode.picker.local	Free Local	무료 로컬 모드
+mode.picker.pro	Pro (Cloud)	Pro (클라우드)
+mode.status.freeLocal	Using Free Local Mode	무료 로컬 모드로 쓰는 중
+mode.status.freeLocalUpgrade	Using Free Local Mode · Upgrade to Pro	무료 로컬 모드로 쓰는 중 · Pro로 업그레이드
+mode.status.proCloud	Using Pro Cloud Mode	Pro 클라우드 모드로 쓰는 중
+mode.switch.toLocal	Switch to Free Local Mode	무료 로컬 모드로 전환
+mode.switch.toProCloud	Switch to Pro Cloud Mode	Pro 클라우드 모드로 전환
+ob.back	Back	뒤로
+ob.continue	Continue	계속
+ob.done.body	Click any text box, hold your key, talk, and let go. Sunday Voice sits in the system tray by the clock. Change keys anytime in Settings → Keys.	아무 입력창이나 클릭하고 키를 누른 채 말하고 놓으세요. Sunday Voice는 시계 옆 시스템 트레이에 있고, 설정 → 키 설정에서 언제든 키를 바꿀 수 있어요.
+ob.done.finish	Start using {0}	{0} 시작하기
+ob.done.optionalSection	Optional	선택 사항
+ob.done.title	You're set	준비됐어요
+ob.keys.already	{0} is already set here.	{0}는 이미 여기에 있어요.
+ob.localModel.body	Free Local Mode downloads the Whisper base model (148 MB) once so all of your speech stays on this PC.	무료 로컬 모드는 Whisper base 모델(148 MB)을 한 번만 다운로드해 모든 음성을 이 PC 안에서 처리해요.
+ob.localModel.cardBody	One-time 148 MB download. Supports English and Korean offline.	최초 1회 148 MB를 다운로드해요. 오프라인으로 한국어와 영어를 지원해요.
+ob.localModel.cardTitle	Whisper base · 148 MB	Whisper base · 148 MB
+ob.localModel.download	Download model (148 MB)	모델 다운로드 (148 MB)
+ob.localModel.downloading	Downloading… {0}%	다운로드 중… {0}%
+ob.localModel.failed	The download didn’t finish. Check your internet connection and try again.	다운로드를 완료하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.
+ob.localModel.preparing	Preparing the model on this PC…	이 PC에서 모델을 준비하고 있어요…
+ob.localModel.readyBody	Offline English and Korean dictation is ready on this PC.	이제 이 PC에서 오프라인 한국어·영어 받아쓰기를 쓸 수 있어요.
+ob.localModel.readyTitle	Speech model ready	음성 모델 준비 완료
+ob.localModel.retry	Try again	다시 시도
+ob.localModel.title	Download the speech model	음성 모델을 다운로드해 주세요
+ob.localModel.tryBanner	Download the speech model first to try dictation.	받아쓰기를 체험하려면 먼저 음성 모델을 다운로드해 주세요.
+ob.localModel.tryDownload	Download model	모델 다운로드
+ob.mic.body	We're checking that your microphone hears you. Nothing is recorded or sent.	마이크가 잘 듣는지만 확인해요. 녹음하거나 보내지 않아요.
+ob.mic.heard	Heard you.	잘 들려요.
+ob.mic.quiet	Nothing yet — check the input in Sound settings.	아직 안 들려요. 소리 설정에서 입력 장치를 확인해 주세요.
+ob.mic.soundSettings	Sound settings	소리 설정
+ob.mic.title	Say something	아무 말이나 해 보세요
+ob.perm.mic.title	Microphone	마이크
+ob.perm.mic.why	Hears you only while you hold your key.	키를 누르고 있을 때만 들어요.
+ob.pro.body	Cloud dictation, real-time AI cleanup and Dictate in English are included in Pro ($19/month USD). Or switch to Free Local Mode with no subscription.	Pro(월 $19 USD)에는 클라우드 받아쓰기, 실시간 AI 다듬기, 영어로 받아쓰기가 포함되어 있어요. 구독 없이 무료 로컬 모드로 전환할 수도 있어요.
+ob.pro.ready	Pro is active.	Pro가 활성화되었어요.
+ob.pro.title	Upgrade to Pro	Pro로 시작해 보세요
+ob.pro.useLocal	Use Free Local Mode	무료 로컬 모드 사용하기
+ob.rail.setup	Setup	처음 설정
+ob.skip	Skip for now	나중에 할게요
+ob.step.done	Done	완료
+ob.step.keys	Keys	키 설정
+ob.step.localModel	Speech model	음성 인식 모델
+ob.step.mic	Mic check	마이크 확인
+ob.step.pro	Pro Plan	Pro 플랜
+ob.step.signin	Start	시작하기
+ob.step.try	Try it	써 보기
+ob.try.body	Hold your dictation key and say: “Please confirm my appointment for tomorrow at three.” Your words appear in the box.	받아쓰기 키를 누른 채 “내일 오후 세 시에 예약 확인해 주세요.”라고 말해 보세요. 말이 아래 상자에 입력돼요.
+ob.try.body.local	Hold your dictation key and say, “Please confirm my appointment for tomorrow at three.”	받아쓰기 키를 누른 채로 “내일 오후 세 시에 예약 확인해 주세요.”라고 말해 보세요.
+ob.try.fallback	Key not responding? Test or change it on the key setup screen, or skip for now.	키가 반응하지 않나요? 키 설정 화면에서 테스트하거나 바꿀 수 있어요. 지금은 건너뛰어도 돼요.
+ob.try.keysLabel	Your keys	설정한 키
+ob.try.openKeys	Open key setup	키 설정 열기
+ob.try.placeholder	Your words appear here	여기에 글이 들어와요
+ob.try.success	That's it. It works in any app.	이게 다예요. 어느 앱에서나 돼요.
+ob.try.title	Try it right here	여기서 바로 써 보세요
+ob.welcome.body	Hold a key, talk in Korean, English or both, let go. The text lands where your cursor is — cleaned up, or in natural English.	키를 누른 채 한국어든 영어든 섞어서 말하고 놓으세요. 커서가 있는 곳에 깔끔하게, 또는 자연스러운 영어로 들어가요.
+ob.welcome.fine	Setup takes about two minutes. You can switch between Free and Pro anytime in Settings.	설정은 2분 정도 걸려요. 무료와 Pro는 설정에서 언제든 바꿀 수 있어요.
+ob.welcome.local.badge	Default · Free	기본 · 무료
+ob.welcome.local.body	Runs offline on this PC with no account needed. Downloads a one-time 148 MB speech model in the background, and nothing leaves your PC unless you opt in to anonymous usage stats.	계정 없이 이 PC에서 오프라인으로 작동해요. 처음 한 번 백그라운드에서 148 MB 음성 모델을 다운로드하며, 익명 사용 통계에 동의하지 않는 한 어떤 데이터도 PC 밖으로 나가지 않아요.
+ob.welcome.local.title	Free Local Mode	무료 로컬 모드
+ob.welcome.pro.badge	$19/mo USD	월 $19 USD
+ob.welcome.pro.body	Cloud dictation in Korean and English, with Dictate in English.	클라우드 한영 받아쓰기와 영어로 받아쓰기를 쓸 수 있어요.
+ob.welcome.pro.google	Sign in with Google for Pro	Google로 Pro 로그인
+ob.welcome.pro.title	Pro · $19/month	Pro · 월 $19
+ob.welcome.signedIn	Signed in as {0}	{0} 계정으로 로그인했어요
+ob.welcome.signingIn	Finishing sign-in in your browser…	브라우저에서 로그인을 마무리하는 중…
+ob.welcome.startLocal	Start free (Local Mode)	무료 로컬 모드로 시작
+ob.welcome.title	Speak. It types, in your words.	말하면, 내 말투로 써 드려요.
+settings.account	Account	계정
+settings.account.body	Who you're signed in as, and your plan.	로그인한 계정과 구독 플랜이에요.
+settings.account.localBody	No account needed. Your audio and text stay on this PC, and nothing leaves your PC unless you opt in to anonymous usage stats in General.	계정이 필요 없어요. 음성과 텍스트는 이 PC 안에만 머물며, 일반 설정에서 익명 사용 통계를 켜지 않는 한 어떤 데이터도 PC 밖으로 나가지 않아요.
+settings.account.localTitle	Free Local Mode	무료 로컬 모드
+settings.general	General	일반
+settings.general.body	Dictation mode, microphone, language and updates.	받아쓰기 모드, 마이크, 언어와 업데이트 설정이에요.
+settings.general.sectionApp	App & PC	앱 및 PC
+settings.general.sectionMode	Dictation mode	받아쓰기 모드
+settings.keepOnClipboard	Keep the latest transcript on the clipboard	마지막 받아쓰기를 클립보드에 남기기
+settings.keys	Keys	키 설정
+settings.language.note	Dictation always recognizes Korean and English together, regardless of this setting.	화면 언어와 상관없이 받아쓰기는 언제나 한국어와 영어를 함께 인식해요.
+settings.language.title	App display language	앱 화면 언어
+settings.mic.default	Default microphone (Windows)	기본 마이크 (Windows 설정)
+settings.openAtLogin	Open when I sign in to Windows	Windows에 로그인할 때 열기
+settings.sectionUpdates	Updates	업데이트
+settings.updates.manual	Sunday Voice checks for updates only when you ask, so Free Local Mode never connects to the internet on its own.	업데이트는 직접 확인할 때만 찾아요. 그래서 무료 로컬 모드는 스스로 인터넷에 연결하지 않아요.
+settings.version	Sunday Voice for Windows Beta {0}	Sunday Voice Windows 베타 {0}
+stats.localHonestNote	In Free Local Mode, nothing leaves your PC unless you turn this on.	무료 로컬 모드에서는 이 옵션을 켜지 않는 한 어떤 데이터도 PC 밖으로 나가지 않아요.
+stats.neverSent	Never sends audio, text, app names, window titles, screen terms, or anything that identifies you.	음성, 텍스트, 앱 이름, 창 제목, 화면 용어나 개인을 식별할 수 있는 정보는 절대 보내지 않아요.
+stats.privacyLink	Privacy Policy	개인정보 처리방침
+stats.resetID	Reset random ID	익명 ID 재설정
+stats.resetIDDone	New random ID created	새 익명 ID로 바꿨어요
+stats.sectionTitle	Anonymous usage stats	익명 사용 통계
+stats.termsLink	Terms of Service	이용약관
+stats.toggleBody	Off by default. Sends only app version, local or Pro mode, daily dictation count, error codes, and setup step completion using a random ID you can reset anytime.	기본값은 꺼짐이에요. 언제든 재설정할 수 있는 익명 ID로 앱 버전, 로컬/Pro 모드, 일일 받아쓰기 횟수, 오류 코드, 초기 설정 완료 단계만 보내요.
+stats.toggleTitle	Share anonymous usage stats	익명 사용 통계 보내기
+updates.body	Optional product news and release notes from Sundayable Inc., never auto-subscribed on Google sign-in.	Sundayable Inc.에서 보내는 제품 소식과 릴리스 노트로, Google 로그인 시 자동으로 구독되지 않아요.
+updates.consentCheckbox	I agree to receive Sunday Voice product updates and release notes by email from Sundayable Inc. I can unsubscribe anytime via the link in any email.	Sundayable Inc.로부터 Sunday Voice 제품 업데이트와 릴리스 노트 이메일을 받는 데 동의해요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
+updates.emailPlaceholder	you@example.com	이메일 주소
+updates.error	Couldn't subscribe right now. Please check your email and try again.	지금은 등록할 수 없어요. 이메일 주소를 확인하고 다시 시도해 주세요.
+updates.submit	Subscribe	구독하기
+updates.submitting	Subscribing...	등록하는 중...
+updates.subscribed	Subscribed. You can unsubscribe anytime via the link in any email.	등록했어요. 이메일 안의 링크로 언제든 수신을 취소할 수 있어요.
+updates.title	Get product updates	업데이트 소식 받기

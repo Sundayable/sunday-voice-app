@@ -17,6 +17,50 @@ internal sealed class Settings
     public bool PreferCloud { get; set; }
     public int MouseButton { get; set; }
     public Guid InstallId { get; set; } = Guid.NewGuid();
+    public string? Dictate { get; set; }
+    public string? DictateExtra { get; set; }
+    public string? English { get; set; }
+    public string? EnglishExtra { get; set; }
+    public bool AutoEnterDictate { get; set; }
+    public bool AutoEnterEnglish { get; set; }
+    public bool KeepOnClipboard { get; set; }
+    public string? Microphone { get; set; }
+    public string Language { get; set; } = "system";
+    public bool OnboardingDone { get; set; }
+
+    internal Shortcut? Get(VoiceAction action, bool extra) => action switch
+    {
+        VoiceAction.Dictate when extra => DictateExtra is null && MouseButton is 1 or 2 ? new Shortcut(Mods.None, 0, MouseButton) : Shortcut.Parse(DictateExtra),
+        VoiceAction.Dictate => Dictate == "" ? null : Shortcut.Parse(Dictate) ?? Shortcut.DefaultDictate,
+        _ when extra => Shortcut.Parse(EnglishExtra),
+        _ => English == "" ? null : Shortcut.Parse(English) ?? Shortcut.DefaultEnglish
+    };
+
+    /// Empty string = deliberately cleared (no fallback to the default).
+    internal void Set(VoiceAction action, bool extra, Shortcut? value)
+    {
+        string text = value?.ToString() ?? "";
+        if (action == VoiceAction.Dictate && extra) { DictateExtra = text; MouseButton = 0; }
+        else if (action == VoiceAction.Dictate) Dictate = text;
+        else if (extra) EnglishExtra = text;
+        else English = text;
+    }
+
+    internal void RestoreDefaultShortcuts()
+    {
+        Dictate = English = null;
+        DictateExtra = EnglishExtra = "";
+        MouseButton = 0;
+    }
+
+    internal bool AutoEnter(VoiceAction action) => action == VoiceAction.Dictate ? AutoEnterDictate : AutoEnterEnglish;
+
+    internal IEnumerable<(VoiceAction, Shortcut)> Bindings()
+    {
+        foreach (var action in new[] { VoiceAction.Dictate, VoiceAction.English })
+            foreach (bool extra in new[] { false, true })
+                if (Get(action, extra) is { } shortcut) yield return (action, shortcut);
+    }
 
     internal static Settings Load()
     {

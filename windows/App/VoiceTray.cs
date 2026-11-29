@@ -1,130 +1,234 @@
 using System.ComponentModel;
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.Win32;
 using static SundayVoice.Strings;
 
 namespace SundayVoice;
 
 internal sealed class VoiceTray : ApplicationContext
 {
-    private readonly Settings settings = Settings.Load();
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValue = "SundayVoice";
+    private static readonly HashSet<string> ChatApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "KakaoTalk", "slack", "Telegram", "Discord", "WhatsApp", "WhatsApp.Root", "ms-teams", "Teams", "ChatGPT", "Claude", "Signal", "LINE"
+    };
+
     private readonly HttpClient api = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         BaseAddress = new(Cloud.Origin), Timeout = TimeSpan.FromSeconds(65)
     };
     private readonly HttpClient downloads = new() { Timeout = TimeSpan.FromMinutes(3) };
     private readonly CancellationTokenSource closing = new();
-    private readonly VoiceWindow window;
+    private readonly Control invoker = new();
     private readonly NotifyIcon tray;
+    private readonly Overlay overlay = new();
     private readonly Cloud cloud;
     private readonly LocalSpeech local;
-    private readonly PushToTalkHooks? hooks;
     private readonly System.Windows.Forms.Timer duration = new() { Interval = Audio.MaxSeconds * 1000 };
+    private SettingsWindow? settingsWindow;
+    private Onboarding? onboarding;
     private CancellationTokenSource? signIn;
-    private Account? account;
     private Microphone? microphone;
     private Native.Target target;
+    private VoiceAction currentAction;
     private bool busy;
     private bool accountBusy;
     private bool finishInCloud;
-    private string? lastText;
+
+    internal Settings Settings { get; } = Settings.Load();
+    internal ShortcutHooks? Hooks { get; }
+    internal Account? Account { get; private set; }
+    internal string? LastText { get; private set; }
+    internal int? ModelPercent { get; private set; }
+    internal event Action? Changed;
+    internal event Action<int?>? ModelProgress;
+    internal event Action<string, bool>? Notice;
+    internal event Action? Tested;
 
     internal VoiceTray()
     {
         bool firstLaunch = !File.Exists(Path.Combine(Settings.Folder, "settings.json"));
+        SetLanguage(Settings.Language);
+        invoker.CreateControl();
+        _ = invoker.Handle;
         cloud = new(api);
         local = new(downloads);
-        window = new VoiceWindow(this, settings);
-        _ = window.Handle;
         using var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        var menu = new ContextMenuStrip();
-        menu.Items.Add(Get("Open"), null, (_, _) => ShowWindow());
-        menu.Items.Add(Get("CheckUpdates"), null, async (_, _) => await CheckUpdatesAsync());
-        menu.Items.Add(Get("Quit"), null, (_, _) => ExitThread());
-        tray = new NotifyIcon { Icon = icon is null ? SystemIcons.Application : (Icon)icon.Clone(), Text = Get("Title"), ContextMenuStrip = menu, Visible = true };
-        tray.DoubleClick += (_, _) => ShowWindow();
+        tray = new NotifyIcon { Icon = icon is null ? SystemIcons.Application : (Icon)icon.Clone(), Text = "Sunday Voice", Visible = true };
+        tray.ContextMenuStrip = new ContextMenuStrip { Renderer = new BrandRenderer(), ShowImageMargin = false, Font = Theme.Body(10f) };
+        tray.ContextMenuStrip.Opening += (_, e) => { BuildMenu(); e.Cancel = false; };
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
         duration.Tick += (_, _) => StopRecording();
         try
         {
-            hooks = new PushToTalkHooks { MouseButton = settings.MouseButton };
-            hooks.Pressed += destination => window.BeginInvoke(() => StartRecording(destination));
-            hooks.Released += () => window.BeginInvoke(StopRecording);
+            Hooks = new ShortcutHooks { Allowed = Allowed };
+            Hooks.Pressed += (action, destination) => invoker.BeginInvoke(() => StartRecording(action, destination));
+            Hooks.Released += _ => invoker.BeginInvoke(StopRecording);
+            Hooks.Cancelled += _ => invoker.BeginInvoke(CancelRecording);
+            ApplyShortcuts(save: false);
         }
-        catch (Win32Exception) { Status("HookFailed", alert: true); }
-        if (firstLaunch || !local.IsReady) ShowWindow();
-        window.BeginInvoke(async () =>
+        catch (Win32Exception) { Notify("HookFailed", alert: true); }
+        if (firstLaunch)
         {
-            if (firstLaunch)
-            {
-                Save();
-                await DownloadAsync();
-            }
-            if (settings.PreferCloud && cloud.HasSession) await RefreshAsync();
+            OpenAtLogin = true;
+            Save();
+        }
+        invoker.BeginInvoke(async () =>
+        {
+            if (!Settings.OnboardingDone) OpenOnboarding();
+            if (cloud.HasSession) await RefreshAsync();
         });
-        UpdateMode();
     }
 
-    internal bool InCloud => settings.PreferCloud && account?.CanDictate == true;
+    internal bool SignedIn => cloud.HasSession;
+    internal bool IsPro => Account?.CanDictate == true;
+    internal bool InCloud => Settings.PreferCloud && IsPro;
+    internal bool SigningIn => signIn is not null;
+    internal bool AccountBusy => accountBusy;
+    internal bool ModelReady => local.IsReady;
+    internal bool ModelDownloading => local.IsDownloading;
 
-    private void ShowWindow()
+    private bool Allowed(VoiceAction action) => action == VoiceAction.Dictate || (IsPro && !accountBusy);
+
+    internal void ApplyShortcuts(bool save = true)
     {
-        window.Show();
-        if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
-        window.Activate();
+        if (Hooks is not null) Hooks.Bindings = [.. Settings.Bindings()];
+        if (save) Save();
+    }
+
+    internal void SetAutoEnter(VoiceAction action, bool value)
+    {
+        if (action == VoiceAction.Dictate) Settings.AutoEnterDictate = value; else Settings.AutoEnterEnglish = value;
+        Save();
+    }
+
+    internal void KeyTested() => Tested?.Invoke();
+
+    internal bool OpenAtLogin
+    {
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue(RunValue) is string;
+        }
+        set
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+                if (value) key.SetValue(RunValue, $"\"{Application.ExecutablePath}\" --startup");
+                else key.DeleteValue(RunValue, throwOnMissingValue: false);
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException) { }
+        }
+    }
+
+    internal void SetKeepOnClipboard(bool value) { Settings.KeepOnClipboard = value; Save(); }
+    internal void SetMicrophone(string? name) { Settings.Microphone = name; Save(); }
+
+    internal int MicrophoneIndex()
+    {
+        if (Settings.Microphone is not { } name) return -1;
+        return Array.IndexOf(Microphone.DeviceNames(), name);
+    }
+
+    internal void ChangeLanguage(string preference)
+    {
+        Settings.Language = preference;
+        Save();
+        SetLanguage(preference);
+        tray.ContextMenuStrip!.Font = Theme.Body(10f);
+        bool settingsOpen = settingsWindow is { IsDisposed: false, Visible: true };
+        bool onboardingOpen = onboarding is { IsDisposed: false, Visible: true };
+        var pane = settingsWindow?.Pane ?? 0;
+        int step = onboarding?.StepIndex ?? 0;
+        settingsWindow?.Dispose();
+        settingsWindow = null;
+        onboarding?.Dispose();
+        onboarding = null;
+        if (settingsOpen) OpenSettings(pane);
+        if (onboardingOpen) OpenOnboarding(step);
+    }
+
+    internal void OpenSettings(int pane = 0)
+    {
+        if (settingsWindow is null || settingsWindow.IsDisposed)
+        {
+            settingsWindow = new SettingsWindow(this, pane);
+        }
+        else settingsWindow.Pane = pane;
+        Present(settingsWindow);
+    }
+
+    internal void OpenOnboarding(int step = 0)
+    {
+        if (onboarding is null || onboarding.IsDisposed) onboarding = new Onboarding(this, step);
+        Present(onboarding);
+    }
+
+    private static void Present(Form form)
+    {
+        form.Show();
+        if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
+        form.Activate();
+    }
+
+    internal void FinishOnboarding()
+    {
+        Settings.OnboardingDone = true;
+        Save();
+        onboarding?.Close();
     }
 
     internal void SetMode(bool useCloud)
     {
-        if (useCloud && account?.CanDictate != true)
+        if (useCloud && !IsPro)
         {
-            Status(account?.Agreement.Required == true ? "ConsentNeeded" : "CloudNeeded");
+            Notify(Account?.Agreement.Required == true ? "ConsentNeeded" : "CloudNeeded");
             return;
         }
-        settings.PreferCloud = useCloud;
+        Settings.PreferCloud = useCloud;
         Save();
-        UpdateMode();
-        if (!useCloud && !local.IsReady && !local.IsDownloading) Status("ModelNeeded");
+        Changed?.Invoke();
+        if (!useCloud && !local.IsReady && !local.IsDownloading) _ = DownloadAsync();
     }
 
-    internal void SetMouse(int button)
-    {
-        settings.MouseButton = button;
-        if (hooks is not null) hooks.MouseButton = button;
-        Save();
-    }
-
-    internal void SetStats(bool value)
-    {
-        settings.ShareStats = value;
-        Save();
-    }
+    internal void SetStats(bool value) { Settings.ShareStats = value; Save(); }
 
     internal void ResetStats()
     {
-        settings.InstallId = Guid.NewGuid();
+        Settings.InstallId = Guid.NewGuid();
         Save();
-        Status("ResetDone");
     }
 
     internal async Task DownloadAsync()
     {
         if (local.IsDownloading || local.IsReady) return;
-        window.Model.Enabled = false;
+        ModelPercent = 0;
+        ModelProgress?.Invoke(0);
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
             timeout.CancelAfter(TimeSpan.FromMinutes(20));
             await local.DownloadAsync(new Progress<int>(percent =>
             {
-                if (local.IsDownloading) window.Status.Text = Format("Downloading", percent);
+                if (!local.IsDownloading) return;
+                ModelPercent = percent;
+                ModelProgress?.Invoke(percent);
             }), timeout.Token);
-            Status("ModelReady");
+            ModelPercent = null;
+            ModelProgress?.Invoke(null);
+            Notify("ModelReady");
         }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException)
         {
-            Status("DownloadFailed", alert: true);
+            ModelPercent = -1;
+            ModelProgress?.Invoke(-1);
+            Notify("DownloadFailed", alert: true);
         }
-        finally { UpdateMode(); }
+        finally { Changed?.Invoke(); }
     }
 
     internal async Task SignInAsync()
@@ -134,116 +238,135 @@ internal sealed class VoiceTray : ApplicationContext
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
         signIn = attempt;
         accountBusy = true;
-        UpdateMode();
-        Status("SignInBrowser");
+        Changed?.Invoke();
         try
         {
-            account = await cloud.SignInAsync(attempt.Token);
-            settings.PreferCloud = account.CanDictate;
+            Account = await cloud.SignInAsync(attempt.Token);
+            Settings.PreferCloud = Account.CanDictate;
             Save();
-            Status(account.CanDictate ? "Pro" : account.Agreement.Required ? "ConsentNeeded" : "CloudNeeded");
+            if (!Account.CanDictate) Notify(Account.Agreement.Required ? "ConsentNeeded" : "CloudNeeded");
         }
-        catch (OperationCanceledException) when (attempt.IsCancellationRequested) { Status("Ready"); }
-        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception) { Status("SignInFailed", alert: true); }
-        finally { signIn = null; accountBusy = false; UpdateMode(); }
+        catch (OperationCanceledException) when (attempt.IsCancellationRequested) { }
+        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception) { Notify("SignInFailed", alert: true); }
+        finally { signIn = null; accountBusy = false; Changed?.Invoke(); }
     }
 
     internal async Task RefreshAsync()
     {
         if (accountBusy || busy || !cloud.HasSession) return;
         accountBusy = true;
-        UpdateMode();
-        try
-        {
-            account = await cloud.AccountAsync(closing.Token);
-            Status(account.CanDictate ? (InCloud ? "Pro" : "Free") : account.Agreement.Required ? "ConsentNeeded" : "CloudNeeded");
-        }
+        Changed?.Invoke();
+        try { Account = await cloud.AccountAsync(closing.Token); }
         catch (Exception error) when (IsRecoverable(error))
         {
-            if (!cloud.HasSession) account = null;
-            Status(error is VoiceError ? "SignInFailed" : "NetworkFailed", alert: true);
+            if (!cloud.HasSession) Account = null;
+            Notify(error is VoiceError ? "SignInFailed" : "NetworkFailed", alert: true);
         }
-        finally { accountBusy = false; UpdateMode(); }
+        finally { accountBusy = false; Changed?.Invoke(); }
     }
 
     internal async Task SignOutAsync()
     {
         if (accountBusy || busy) return;
         accountBusy = true;
-        account = null;
-        settings.PreferCloud = false;
+        Account = null;
+        Settings.PreferCloud = false;
         Save();
-        UpdateMode();
+        Changed?.Invoke();
         try { await cloud.SignOutAsync(closing.Token); }
         catch (Exception error) when (IsRecoverable(error)) { }
-        finally { accountBusy = false; UpdateMode(); }
-        Status(cloud.HasSession ? "SignInFailed" : "SignedOut");
+        finally { accountBusy = false; Changed?.Invoke(); }
+        Notify(cloud.HasSession ? "SignInFailed" : "SignedOut");
     }
 
-    internal async Task CheckoutAsync()
+    /// Upgrade buttons: sign in first when needed, then open Stripe checkout.
+    internal async Task UpgradeAsync()
+    {
+        if (!cloud.HasSession) await SignInAsync();
+        if (cloud.HasSession && !IsPro) await BillingAsync(portal: false);
+    }
+
+    internal async Task BillingAsync(bool portal)
     {
         if (accountBusy || !cloud.HasSession || busy) return;
         accountBusy = true;
-        UpdateMode();
-        try { await cloud.OpenCheckoutAsync(closing.Token); Status("CheckoutOpened"); }
-        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception) { Status("NetworkFailed", alert: true); }
-        finally { accountBusy = false; UpdateMode(); }
-    }
-
-    internal async Task SubscribeAsync(string email)
-    {
+        Changed?.Invoke();
         try
         {
-            await cloud.SubscribeAsync(email, Locale, closing.Token);
-            window.ClearSubscriptionForm();
-            Status("Subscribed");
+            if (portal) await cloud.OpenPortalAsync(closing.Token); else await cloud.OpenCheckoutAsync(closing.Token);
+            Notify("CheckoutOpened");
         }
-        catch (Exception error) when (IsRecoverable(error)) { Status("SubscribeFailed"); }
+        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception) { Notify("NetworkFailed", alert: true); }
+        finally { accountBusy = false; Changed?.Invoke(); }
     }
 
-    internal async Task CheckUpdatesAsync()
+    internal async Task<bool> SubscribeAsync(string email)
+    {
+        try { await cloud.SubscribeAsync(email, Locale, closing.Token); return true; }
+        catch (Exception error) when (IsRecoverable(error)) { return false; }
+    }
+
+    /// Returns the message to show. Offers to open the install page when a newer beta exists.
+    internal async Task<string> CheckUpdatesAsync(IWin32Window? owner = null)
     {
         try
         {
             var feed = await api.GetFromJsonAsync<UpdateFeed>("/windows-beta.json", closing.Token);
             if (feed is null || !Version.TryParse(feed.Version, out var latest)) throw new VoiceError("NetworkFailed");
-            if (latest <= Settings.Version) { Status("UpToDate", alert: true); return; }
-            if (MessageBox.Show(Format("UpdateAvailable", latest), Get("Title"), MessageBoxButtons.YesNo) == DialogResult.Yes)
-                Cloud.OpenBrowser(Cloud.Origin + (Korean ? "/ko/install" : "/install") + "#windows-beta");
+            if (latest <= Settings.Version) return Get("UpToDate");
+            var page = new TaskDialogPage
+            {
+                Caption = "Sunday Voice", Text = Format("UpdateAvailable", latest.ToString(3)),
+                Buttons = { TaskDialogButton.Yes, TaskDialogButton.No }
+            };
+            var answer = owner is null ? TaskDialog.ShowDialog(page) : TaskDialog.ShowDialog(owner, page);
+            if (answer == TaskDialogButton.Yes) Cloud.OpenBrowser(Cloud.Origin + (Korean ? "/ko/install" : "/install") + "#windows-beta");
+            return Format("UpdateAvailable", latest.ToString(3));
         }
-        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception) { Status("NetworkFailed", alert: true); }
+        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception) { return Get("NetworkFailed"); }
     }
 
     private sealed record UpdateFeed(string Version);
 
     internal void CopyLast()
     {
-        if (lastText is null) return;
-        try { Clipboard.SetText(lastText); Status("Copied"); }
-        catch (System.Runtime.InteropServices.ExternalException) { Status("CopyInstead", alert: true); }
+        if (LastText is null) return;
+        try { Clipboard.SetText(LastText); overlay.Show(PillState.Copied); }
+        catch (System.Runtime.InteropServices.ExternalException) { Notify("CopyInstead", alert: true); }
     }
 
-    private void StartRecording(Native.Target destination)
+    // Dictation -----------------------------------------------------------------------------
+
+    private void StartRecording(VoiceAction action, Native.Target destination)
     {
         if (busy || closing.IsCancellationRequested) return;
-        if (destination.Window == 0 || destination.Focus == 0 || Native.IsNativePassword(destination)) return;
-        finishInCloud = InCloud && !accountBusy;
-        if (!finishInCloud && !local.IsReady) { Status("ModelNeeded", alert: true); return; }
-        var current = new Microphone();
+        if (destination.Window == 0 || destination.Focus == 0) return;
+        if (Native.IsNativePassword(destination)) { overlay.Show(PillState.Error, Get("error.password")); return; }
+        bool english = action == VoiceAction.English;
+        finishInCloud = english || (InCloud && !accountBusy);
+        if (!finishInCloud && !local.IsReady)
+        {
+            overlay.Show(PillState.Error, Get("dictation.localModelMissing"));
+            if (!local.IsDownloading) _ = DownloadAsync();
+            return;
+        }
+        var current = new Microphone(MicrophoneIndex());
+        current.Level += overlay.SetLevel;
         try { current.Start(); }
         catch (Exception error) when (error is NAudio.MmException or InvalidOperationException)
         {
             current.Dispose();
-            Status("MicFailed", alert: true);
+            overlay.Show(PillState.Error, Get("MicFailed"));
             return;
         }
         busy = true;
+        currentAction = action;
         target = destination;
         microphone = current;
         duration.Start();
-        UpdateMode();
-        Status("Recording");
-        _ = FinishRecordingAsync(current);
+        overlay.Show(PillState.Listening, action: action);
+        Changed?.Invoke();
+        _ = FinishRecordingAsync(current, action);
     }
 
     private void StopRecording()
@@ -254,79 +377,141 @@ internal sealed class VoiceTray : ApplicationContext
         current.Stop();
     }
 
-    private async Task FinishRecordingAsync(Microphone current)
+    private void CancelRecording()
+    {
+        if (microphone is not { } current) return;
+        current.Level -= overlay.SetLevel;
+        cancelled = current;
+        StopRecording();
+        overlay.Show(PillState.Hidden);
+    }
+
+    private Microphone? cancelled;
+
+    private async Task FinishRecordingAsync(Microphone current, VoiceAction action)
     {
         bool usedCloud = finishInCloud;
+        bool english = action == VoiceAction.English;
         try
         {
             byte[] audio = await current.Completion;
-            if (closing.IsCancellationRequested || audio.Length < Audio.MinBytes) { Status("Ready"); return; }
-            Status("Working");
+            current.Level -= overlay.SetLevel;
+            if (closing.IsCancellationRequested || cancelled == current) return;
+            if (audio.Length < Audio.MinBytes) { overlay.Show(PillState.Error, Get("error.tooShort")); return; }
+            overlay.Show(PillState.Processing, action: action);
             string text;
-            bool fellBack = false;
             if (usedCloud)
             {
-                try { (text, _) = await cloud.TranscribeAsync(audio, closing.Token); }
-                catch (ServiceError failure) when (failure.Status == HttpStatusCode.PaymentRequired)
+                try { (text, _) = await cloud.TranscribeAsync(audio, english, closing.Token); }
+                catch (ServiceError failure) when (failure.Status == HttpStatusCode.PaymentRequired && local.IsReady)
                 {
                     usedCloud = false;
-                    settings.PreferCloud = false;
+                    Settings.PreferCloud = false;
                     Save();
-                    fellBack = true;
                     text = await RecognizeLocalAsync(audio);
+                    Notify("LocalFallback", alert: true);
                 }
             }
             else text = await RecognizeLocalAsync(audio);
-            if (string.IsNullOrWhiteSpace(text)) { Status("NoSpeech", alert: true); return; }
+            if (string.IsNullOrWhiteSpace(text)) { overlay.Show(PillState.Error, Get("error.noSpeech")); return; }
             if (closing.IsCancellationRequested) return;
-            lastText = text;
-            window.Copy.Enabled = true;
-            bool pasted = await Paste.InsertAsync(target, text);
-            Status(pasted ? fellBack ? "LocalFallback" : "Inserted" : "CopyInstead", alert: !pasted || fellBack);
+            LastText = text;
+            bool pasted = await Paste.InsertAsync(target, text, restore: !Settings.KeepOnClipboard);
+            if (pasted)
+            {
+                if (Settings.AutoEnter(action) && ChatApps.Contains(Native.ProcessName(target.Window) ?? ""))
+                {
+                    await Task.Delay(80);
+                    if (Native.Foreground() == target) Native.EnterKeystroke();
+                }
+                overlay.Show(PillState.Done);
+            }
+            else
+            {
+                try { Clipboard.SetText(text); overlay.Show(PillState.Pending); }
+                catch (System.Runtime.InteropServices.ExternalException) { overlay.Show(PillState.Error, Get("CopyInstead")); }
+            }
             if (usedCloud) _ = ReportAsync(() => cloud.RecordUsageAsync(closing.Token));
-            if (settings.ShareStats) _ = ReportAsync(() => cloud.RecordStatsAsync(settings.InstallId, usedCloud, closing.Token));
+            if (Settings.ShareStats) _ = ReportAsync(() => cloud.RecordStatsAsync(Settings.InstallId, usedCloud, closing.Token));
         }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
         catch (ServiceError failure)
         {
-            Status(failure.Status switch
+            overlay.Show(PillState.Error, Get(failure.Status switch
             {
                 HttpStatusCode.TooManyRequests => "Quota",
                 HttpStatusCode.PreconditionRequired => "ConsentNeeded",
                 HttpStatusCode.Unauthorized => "SignInFailed",
+                HttpStatusCode.PaymentRequired => "error.subscriptionRequired",
                 _ => "DictationFailed"
-            }, alert: true);
+            }));
         }
-        catch (VoiceError error) { Status(error.Message, alert: true); }
-        catch (NAudio.MmException) { Status("MicFailed", alert: true); }
-        catch (Exception) { Status("DictationFailed", alert: true); }
+        catch (VoiceError error) { overlay.Show(PillState.Error, Get(error.Message)); }
+        catch (NAudio.MmException) { overlay.Show(PillState.Error, Get("MicFailed")); }
+        catch (HttpRequestException) { overlay.Show(PillState.Error, Get("error.connectionLost")); }
+        catch (Exception) { overlay.Show(PillState.Error, Get("DictationFailed")); }
         finally
         {
             if (microphone == current) microphone = null;
+            if (cancelled == current) cancelled = null;
             duration.Stop();
             current.Dispose();
             busy = false;
-            UpdateMode();
+            Changed?.Invoke();
         }
     }
 
     private Task<string> RecognizeLocalAsync(byte[] audio) =>
         Task.Run(() => local.TranscribeAsync(audio, closing.Token), closing.Token);
 
-    private void UpdateMode() => window.SetMode(InCloud, cloud.HasSession, account, accountBusy, signIn is not null,
-        busy, !local.IsReady && !local.IsDownloading);
+    // Tray menu -----------------------------------------------------------------------------
 
-    private void Status(string key, bool alert = false)
+    private void BuildMenu()
+    {
+        var menu = tray.ContextMenuStrip!;
+        foreach (ToolStripItem old in menu.Items.Cast<ToolStripItem>().ToList()) old.Dispose();
+        menu.Items.Clear();
+        menu.Font = Theme.Body(10f);
+        string state = busy ? Get(currentAction == VoiceAction.English ? "menu.listening.translate" : "menu.listening.bilingual") : Get("menu.ready");
+        menu.Items.Add(new ToolStripLabel("Sunday Voice") { Font = Theme.Display(12f), Margin = new Padding(8, 8, 8, 0) });
+        menu.Items.Add(new ToolStripLabel(Korean ? state : state.ToUpperInvariant()) { Font = Theme.Label(7.8f), ForeColor = Theme.Muted, Margin = new Padding(8, 0, 8, 0) });
+        menu.Items.Add(new ToolStripLabel(Account?.Identity.Email ?? Get(InCloud ? "mode.status.proCloud" : "mode.status.freeLocal")) { ForeColor = Theme.Muted, Margin = new Padding(8, 0, 8, 6) });
+        menu.Items.Add(new ToolStripSeparator());
+        if (IsPro) menu.Items.Add(Get(InCloud ? "mode.switch.toLocal" : "mode.switch.toProCloud"), null, (_, _) => SetMode(!InCloud));
+        else menu.Items.Add(Get("mode.status.freeLocalUpgrade"), null, async (_, _) => await UpgradeAsync());
+        if (!InCloud && !local.IsReady && !local.IsDownloading) menu.Items.Add(Get("menu.downloadLocalModel"), null, async (_, _) => await DownloadAsync());
+        menu.Items.Add(new ToolStripSeparator());
+        var copy = menu.Items.Add(Get("menu.recent.copyLatest"), null, (_, _) => CopyLast());
+        copy.Enabled = LastText is not null;
+        menu.Items.Add(Get("menu.settings"), null, (_, _) => OpenSettings());
+        menu.Items.Add(Get("menu.setup"), null, (_, _) => OpenOnboarding());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Get("menu.updates"), null, async (_, _) =>
+        {
+            string result = await CheckUpdatesAsync();
+            if (result == Get("UpToDate") || result == Get("NetworkFailed")) tray.ShowBalloonTip(4000, "Sunday Voice", result, ToolTipIcon.Info);
+        });
+        if (SignedIn) menu.Items.Add(Get("menu.signOut"), null, async (_, _) => await SignOutAsync());
+        else menu.Items.Add(Get("menu.upgradePro"), null, async (_, _) => await UpgradeAsync());
+        menu.Items.Add(Format("menu.quit", "Sunday Voice"), null, (_, _) => ExitThread());
+        foreach (ToolStripItem item in menu.Items)
+            if (item is ToolStripMenuItem) { item.Padding = new Padding(4, 5, 4, 5); item.ForeColor = Theme.Text; }
+    }
+
+    // Plumbing ------------------------------------------------------------------------------
+
+    private void Notify(string key, bool alert = false)
     {
         if (closing.IsCancellationRequested) return;
-        window.Status.Text = Get(key);
-        if (alert && !window.Visible) tray.ShowBalloonTip(4000, Get("Title"), Get(key), ToolTipIcon.Info);
+        bool shown = settingsWindow is { Visible: true } || onboarding is { Visible: true };
+        Notice?.Invoke(Get(key), alert);
+        if (alert && !shown) tray.ShowBalloonTip(4000, "Sunday Voice", Get(key), ToolTipIcon.Info);
     }
 
     private void Save()
     {
-        try { settings.Save(); }
-        catch (IOException) { Status("DictationFailed", alert: true); }
+        try { Settings.Save(); }
+        catch (IOException) { Notify("DictationFailed", alert: true); }
     }
 
     private static async Task ReportAsync(Func<Task> report)
@@ -341,7 +526,7 @@ internal sealed class VoiceTray : ApplicationContext
     protected override void ExitThreadCore()
     {
         closing.Cancel();
-        hooks?.Dispose();
+        Hooks?.Dispose();
         StopRecording();
         tray.Visible = false;
         base.ExitThreadCore();
@@ -352,11 +537,14 @@ internal sealed class VoiceTray : ApplicationContext
         if (disposing)
         {
             duration.Dispose();
-            hooks?.Dispose();
+            Hooks?.Dispose();
             tray.ContextMenuStrip?.Dispose();
             tray.Icon?.Dispose();
             tray.Dispose();
-            window.Dispose();
+            settingsWindow?.Dispose();
+            onboarding?.Dispose();
+            overlay.Dispose();
+            invoker.Dispose();
             // The process exits after the message loop. A native decode may still be returning after cancellation.
             if (!busy) local.Dispose();
             downloads.Dispose();
@@ -364,5 +552,38 @@ internal sealed class VoiceTray : ApplicationContext
             closing.Dispose();
         }
         base.Dispose(disposing);
+    }
+}
+
+/// Brand colours for the tray menu.
+internal sealed class BrandRenderer() : ToolStripProfessionalRenderer(new BrandColors())
+{
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+    {
+        if (!e.Item.Selected || !e.Item.Enabled) return;
+        var g = e.Graphics;
+        Theme.Smooth(g);
+        using var path = Theme.Round(new RectangleF(4, 1, e.Item.Width - 8, e.Item.Height - 2), 6);
+        using var brush = new SolidBrush(Theme.Dark ? Theme.Alpha(Theme.PaperColor, 0.10) : Theme.SurfaceColor);
+        g.FillPath(brush, path);
+    }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Theme.Alpha(Theme.Text, 0.4);
+        base.OnRenderItemText(e);
+    }
+
+    private sealed class BrandColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => Theme.Panel;
+        public override Color MenuBorder => Theme.Rule;
+        public override Color SeparatorDark => Theme.Rule;
+        public override Color SeparatorLight => Theme.Panel;
+        public override Color ImageMarginGradientBegin => Theme.Panel;
+        public override Color ImageMarginGradientMiddle => Theme.Panel;
+        public override Color ImageMarginGradientEnd => Theme.Panel;
+        public override Color MenuItemSelected => Theme.SurfaceColor;
+        public override Color MenuItemBorder => Color.Transparent;
     }
 }

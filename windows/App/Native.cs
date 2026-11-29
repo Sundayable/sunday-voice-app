@@ -3,107 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace SundayVoice;
 
-internal sealed class PushToTalkHooks : IDisposable
-{
-    private readonly Native.Hook keyboardCallback;
-    private readonly Native.Hook mouseCallback;
-    private nint keyboard;
-    private nint mouse;
-    private bool keyboardHeld;
-    private int mouseHeld;
-    private int active;
-    private bool disposed;
-
-    internal int MouseButton { get; set; }
-    internal event Action<Native.Target>? Pressed;
-    internal event Action? Released;
-
-    internal PushToTalkHooks()
-    {
-        keyboardCallback = Keyboard;
-        mouseCallback = Mouse;
-        nint module = Native.GetModuleHandle(null);
-        keyboard = Native.SetWindowsHookEx(13, keyboardCallback, module, 0);
-        mouse = Native.SetWindowsHookEx(14, mouseCallback, module, 0);
-        if (keyboard != 0 && mouse != 0) return;
-        int cause = Marshal.GetLastWin32Error();
-        Dispose();
-        throw new Win32Exception(cause);
-    }
-
-    private nint Keyboard(int code, nint message, nint pointer)
-    {
-        if (code >= 0)
-        {
-            var data = Marshal.PtrToStructure<Native.KeyHookData>(pointer);
-            if ((data.Flags & 0x10) == 0 && data.Key == (uint)Keys.F9)
-            {
-                if (message is 0x100 or 0x104 && (keyboardHeld || (Native.Down(Keys.ControlKey) && Native.Down(Keys.ShiftKey)
-                    && !Native.Down(Keys.Menu) && !Native.Down(Keys.LWin) && !Native.Down(Keys.RWin))))
-                {
-                    if (!keyboardHeld) Start(1);
-                    keyboardHeld = true;
-                    return 1;
-                }
-                if (message is 0x101 or 0x105 && keyboardHeld)
-                {
-                    keyboardHeld = false;
-                    Stop(1);
-                    return 1;
-                }
-            }
-        }
-        return Native.CallNextHookEx(0, code, message, pointer);
-    }
-
-    private nint Mouse(int code, nint message, nint pointer)
-    {
-        if (code >= 0 && message is 0x20B or 0x20C)
-        {
-            var data = Marshal.PtrToStructure<Native.MouseHookData>(pointer);
-            int button = (int)(data.MouseData >> 16);
-            if ((data.Flags & 1) == 0 && button != 0 && (button == MouseButton || button == mouseHeld))
-            {
-                if (message == 0x20B && mouseHeld == 0)
-                {
-                    mouseHeld = button;
-                    Start(2);
-                }
-                else if (message == 0x20C && mouseHeld == button)
-                {
-                    mouseHeld = 0;
-                    Stop(2);
-                }
-                return 1;
-            }
-        }
-        return Native.CallNextHookEx(0, code, message, pointer);
-    }
-
-    private void Start(int trigger)
-    {
-        if (active != 0) return;
-        active = trigger;
-        Pressed?.Invoke(Native.Foreground());
-    }
-
-    private void Stop(int trigger)
-    {
-        if (active != trigger) return;
-        active = 0;
-        Released?.Invoke();
-    }
-
-    public void Dispose()
-    {
-        if (disposed) return;
-        disposed = true;
-        if (keyboard != 0) Native.UnhookWindowsHookEx(keyboard);
-        if (mouse != 0) Native.UnhookWindowsHookEx(mouse);
-    }
-}
-
-internal static class Native
+internal static partial class Native
 {
     internal readonly record struct Target(nint Window, nint Focus, uint Thread);
     [StructLayout(LayoutKind.Sequential)] internal struct KeyHookData { internal uint Key, Scan, Flags, Time; internal nint Extra; }
@@ -137,7 +37,38 @@ internal static class Native
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, char[] className, int maxCount);
     [DllImport("user32", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowStyle(nint window, int index);
 
+    [DllImport("user32", SetLastError = true)] private static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
+    [DllImport("user32")] private static extern bool UnregisterHotKey(nint window, int id);
+    [DllImport("user32")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
     internal static bool Down(Keys key) => GetAsyncKeyState((int)key) < 0;
+
+    /// True when no other app has registered this key combination as a global hotkey.
+    internal static bool HotkeyFree(Mods mods, int key)
+    {
+        uint flags = 0x4000;
+        if (mods.HasFlag(Mods.Alt)) flags |= 1;
+        if (mods.HasFlag(Mods.Ctrl)) flags |= 2;
+        if (mods.HasFlag(Mods.Shift)) flags |= 4;
+        if (mods.HasFlag(Mods.Win)) flags |= 8;
+        if (!RegisterHotKey(0, 0x5356, flags, (uint)key)) return Marshal.GetLastWin32Error() != 1409;
+        UnregisterHotKey(0, 0x5356);
+        return true;
+    }
+
+    // VK 0xE8 is unassigned. Injecting it while Win or Alt is down marks the modifier as "used".
+    internal static void SuppressMenu() =>
+        SendInput(2, [Key((Keys)0xE8, false), Key((Keys)0xE8, true)], Marshal.SizeOf<Input>());
+
+    internal static bool EnterKeystroke() =>
+        SendInput(2, [Key(Keys.Return, false), Key(Keys.Return, true)], Marshal.SizeOf<Input>()) == 2;
+
+    internal static string? ProcessName(nint window)
+    {
+        if (window == 0 || GetWindowThreadProcessId(window, out uint id) == 0 || id == 0) return null;
+        try { using var process = System.Diagnostics.Process.GetProcessById((int)id); return process.ProcessName; }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception) { return null; }
+    }
 
     internal static Target Foreground()
     {

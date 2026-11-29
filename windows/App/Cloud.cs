@@ -97,9 +97,13 @@ internal sealed class Cloud(HttpClient http)
         finally { refreshLock.Release(); }
     }
 
-    internal async Task OpenCheckoutAsync(CancellationToken cancellation)
+    internal Task OpenCheckoutAsync(CancellationToken cancellation) => OpenBillingAsync("/api/billing/checkout", cancellation);
+
+    internal Task OpenPortalAsync(CancellationToken cancellation) => OpenBillingAsync("/api/billing/portal", cancellation);
+
+    private async Task OpenBillingAsync(string path, CancellationToken cancellation)
     {
-        using var response = await AuthenticatedAsync(() => JsonRequest("/api/billing/checkout", new { source = "web" }), cancellation);
+        using var response = await AuthenticatedAsync(() => JsonRequest(path, new { source = "web" }), cancellation);
         var payload = await ReadAsync<JsonElement>(response, cancellation);
         if (Uri.TryCreate(payload.GetProperty("url").GetString(), UriKind.Absolute, out var uri)
             && uri.Scheme == "https" && uri.Host is "checkout.stripe.com" or "billing.stripe.com")
@@ -107,7 +111,7 @@ internal sealed class Cloud(HttpClient http)
         else throw new VoiceError("NetworkFailed");
     }
 
-    internal async Task<(string Text, bool Cleaned)> TranscribeAsync(byte[] audio, CancellationToken cancellation)
+    internal async Task<(string Text, bool Cleaned)> TranscribeAsync(byte[] audio, bool english, CancellationToken cancellation)
     {
         string turn = Guid.NewGuid().ToString();
         byte[] pcm = Audio.CloudPcm(audio);
@@ -129,7 +133,7 @@ internal sealed class Cloud(HttpClient http)
         {
             using var response = await AuthenticatedAsync(() =>
             {
-                var request = JsonRequest("/api/rewrite", new { mode = "bilingual", text = raw, tier = "primary", turn_id = turn, final = true });
+                var request = JsonRequest("/api/rewrite", new { mode = english ? "english" : "bilingual", text = raw, tier = "primary", turn_id = turn, final = true });
                 request.Headers.Add("X-Rewrite-Attempt", $"{turn}:primary");
                 request.Headers.Add("X-Rewrite-Purpose", "final");
                 return request;
@@ -137,7 +141,7 @@ internal sealed class Cloud(HttpClient http)
             CheckStatus(response);
             using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(timeout.Token));
             string? cleaned = await ReadRewriteAsync(reader, timeout.Token);
-            if (cleaned is not null) return (TextCleanup.GuardRewrite(raw, cleaned), true);
+            if (cleaned is not null) return (english ? TextCleanup.GuardEnglish(raw, cleaned) : TextCleanup.GuardRewrite(raw, cleaned), true);
         }
         catch (Exception error) when (!cancellation.IsCancellationRequested &&
             error is ServiceError or HttpRequestException or OperationCanceledException or IOException or JsonException)
