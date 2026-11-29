@@ -1290,6 +1290,23 @@
         }
       }
     },
+    "handsfree.advancedNote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Holding your shortcut key or mouse button + Send by voice is the fastest, most reliable everyday path. Set up Vocal Shortcuts only if you want hands-free voice activation too."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "단축키나 마우스 버튼 + 말로 전송하기가 가장 빠르고 안정적인 기본 방식이에요. 키를 누르지 않고 말로만 시작하고 싶을 때만 아래 3단계를 설정해 보세요."
+          }
+        }
+      }
+    },
     "handsfree.command.add": {
       "localizations": {
         "en": {
@@ -1622,23 +1639,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "선택한 대상을 열 수 없습니다."
-          }
-        }
-      }
-    },
-    "handsfree.advancedNote": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Holding your shortcut key or mouse button + Send by voice is the fastest, most reliable everyday path. Set up Vocal Shortcuts only if you want hands-free voice activation too."
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "단축키나 마우스 버튼 + 말로 전송하기가 가장 빠르고 안정적인 기본 방식이에요. 키를 누르지 않고 말로만 시작하고 싶을 때만 아래 3단계를 설정해 보세요."
           }
         }
       }
@@ -3050,6 +3050,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "정리 중"
+          }
+        }
+      }
+    },
+    "hud.processing.elapsed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finishing · %ds"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정리 중 · %d초"
+          }
+        }
+      }
+    },
+    "hud.processing.progress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finishing · %d%%"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정리 중 · %d%%"
           }
         }
       }
@@ -4832,22 +4864,6 @@
         }
       }
     },
-    "meeting.recording": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Meeting recording — local only"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "미팅 녹음 중 — 로컬 전사"
-          }
-        }
-      }
-    },
     "meeting.notification.ready.body": {
       "extractionState": "manual",
       "localizations": {
@@ -4878,6 +4894,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "미팅 전사본이 준비됐어요"
+          }
+        }
+      }
+    },
+    "meeting.recording": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meeting recording — local only"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미팅 녹음 중 — 로컬 전사"
           }
         }
       }

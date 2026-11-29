@@ -217,4 +217,13 @@ final class AppTests: XCTestCase {
         hud.show(.hidden)
         XCTAssertEqual(hud.state, .hidden)
     }
+
+    func testHUDProcessingProgressLabelRevealsAfterTwoSeconds() {
+        XCTAssertEqual(HUDModel.processingLabel(elapsedSeconds: 0, progress: nil, notice: nil), L("hud.processing"))
+        XCTAssertEqual(HUDModel.processingLabel(elapsedSeconds: 1, progress: 0.5, notice: nil), L("hud.processing"))
+        XCTAssertEqual(HUDModel.processingLabel(elapsedSeconds: 3, progress: nil, notice: nil), L("hud.processing.elapsed", 3))
+        XCTAssertEqual(HUDModel.processingLabel(elapsedSeconds: 3, progress: 0.67, notice: nil), L("hud.processing.progress", 67))
+        XCTAssertEqual(HUDModel.processingLabel(elapsedSeconds: 3, progress: 1.0, notice: nil), L("hud.processing.elapsed", 3))
+        XCTAssertEqual(HUDModel.processingLabel(elapsedSeconds: 4, progress: 0.5, notice: "Custom"), "Custom")
+    }
 }

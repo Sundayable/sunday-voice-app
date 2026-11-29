@@ -39,15 +39,26 @@ final class HUD {
     private var panel: NSPanel?
     private let model = HUDModel()
     private var levelTimer: Timer?
+    private var processingTimer: Timer?
+    private var processingStartedAt: Double?
     private var hideWork: DispatchWorkItem?
 
     static let edgeInset: CGFloat = 12
     /// Transparent margin inside the panel so the soft shadow isn't clipped.
     static let shadowRoom: CGFloat = 16
+    /// Processing pills stay minimal under 2 s, then reveal elapsed/progress feedback.
+    static let progressRevealSeconds: Double = 2.0
 
     func setRecordingNotice(_ text: String?) {
         model.notice = text
         if let panel { position(panel) }
+    }
+
+    func setProcessingProgress(_ progress: Double?) {
+        model.processingProgress = progress
+        if let panel, case .processing = state, model.processingElapsedSeconds >= Int(Self.progressRevealSeconds) {
+            position(panel)
+        }
     }
 
     /// Pre-build the floating panel and SwiftUI host off-screen so the first dictation shows immediately.
@@ -58,10 +69,35 @@ final class HUD {
     }
 
     func show(_ next: HUDState) {
+        let wasProcessing: Bool = { if case .processing = state { return true }; return false }()
         hideWork?.cancel(); hideWork = nil
         state = next
         model.state = next
         levelTimer?.invalidate(); levelTimer = nil
+        if case .processing = next {
+            if !wasProcessing {
+                processingStartedAt = ProcessInfo.processInfo.systemUptime
+                model.processingElapsedSeconds = 0
+            }
+            if processingTimer == nil {
+                processingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, case .processing = self.state, let started = self.processingStartedAt else { return }
+                        let elapsed = ProcessInfo.processInfo.systemUptime - started
+                        let seconds = elapsed >= Self.progressRevealSeconds ? Int(elapsed.rounded(.down)) : 0
+                        if self.model.processingElapsedSeconds != seconds {
+                            self.model.processingElapsedSeconds = seconds
+                            if let p = self.panel { self.position(p) }
+                        }
+                    }
+                }
+            }
+        } else {
+            processingTimer?.invalidate(); processingTimer = nil
+            processingStartedAt = nil
+            model.processingElapsedSeconds = 0
+            model.processingProgress = nil
+        }
         if next == .hidden { fade(); return }
         let p = ensurePanel()
         p.appearance = forcedAppearance
@@ -175,7 +211,19 @@ final class HUDModel: ObservableObject {
     @Published var notice: String?
     @Published var state: HUDState = .hidden
     @Published var levels: [Float] = Array(repeating: 0, count: 14)
+    @Published var processingElapsedSeconds: Int = 0
+    @Published var processingProgress: Double? = nil
     func push(_ level: Float) { levels.removeFirst(); levels.append(level) }
+
+    nonisolated static func processingLabel(elapsedSeconds: Int, progress: Double?, notice: String?) -> String {
+        if let notice { return notice }
+        guard elapsedSeconds >= 2 else { return L("hud.processing") }
+        if let progress, progress > 0, progress < 1 {
+            let pct = Int((min(1, max(0, progress)) * 100).rounded())
+            return L("hud.processing.progress", pct)
+        }
+        return L("hud.processing.elapsed", elapsedSeconds)
+    }
 }
 
 struct HUDView: View {
@@ -223,8 +271,23 @@ struct HUDView: View {
             Text(verbatim: model.notice ?? L("hud.speak")).font(Theme.text(13, medium: true))
             modeTag(mode)
         case .processing(let mode):
-            Dots(animate: !reduceMotion, color: quiet).frame(width: 18)
-            Text(verbatim: model.notice ?? L("hud.processing")).font(Theme.text(13, medium: true))
+            if model.processingElapsedSeconds >= 2 {
+                ProcessingProgressBar(
+                    progress: model.processingProgress,
+                    color: fg,
+                    track: fg.opacity(dark ? 0.16 : 0.10),
+                    animate: !reduceMotion
+                )
+            } else {
+                Dots(animate: !reduceMotion, color: quiet).frame(width: 18)
+            }
+            Text(verbatim: HUDModel.processingLabel(
+                elapsedSeconds: model.processingElapsedSeconds,
+                progress: model.processingProgress,
+                notice: model.notice
+            ))
+            .font(Theme.text(13, medium: true))
+            .monospacedDigit()
             modeTag(mode)
         case .done:
             Image(systemName: "checkmark").font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.approval)
@@ -344,5 +407,41 @@ private struct Dots: View {
             guard animate else { return }
             withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) { phase = .pi * 2 }
         }
+    }
+}
+
+private struct ProcessingProgressBar: View {
+    let progress: Double?
+    let color: Color
+    let track: Color
+    let animate: Bool
+    @State private var slide = false
+
+    private let width: CGFloat = 34
+    private let height: CGFloat = 4
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(track).frame(width: width, height: height)
+            if let progress, progress > 0 {
+                Capsule()
+                    .fill(color)
+                    .frame(width: max(6, width * CGFloat(min(1, max(0, progress)))), height: height)
+                    .animation(.easeOut(duration: 0.18), value: progress)
+            } else {
+                Capsule()
+                    .fill(color.opacity(0.85))
+                    .frame(width: 14, height: height)
+                    .offset(x: animate ? (slide ? width - 14 : 0) : (width - 14) / 2)
+                    .onAppear {
+                        guard animate else { return }
+                        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                            slide = true
+                        }
+                    }
+            }
+        }
+        .frame(width: width, height: height)
+        .clipped()
     }
 }

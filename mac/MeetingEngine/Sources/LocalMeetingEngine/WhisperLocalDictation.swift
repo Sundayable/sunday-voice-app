@@ -13,10 +13,24 @@ public actor WhisperLocalDictation {
     public static let fallbackMinSamples = 12_800
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "ca.sundayable.sunday-voice", category: "local-stt")
 
+    public struct LocalDecodingPlan: Equatable, Sendable {
+        public let language: String
+        public let detectLanguage: Bool
+        public let temperatureFallbackCount: Int
+        public let useVADChunking: Bool
+        public let concurrentWorkerCount: Int
+        public let noSpeechThreshold: Float
+        public let maxNoSpeechProb: Float
+    }
+
+    /// Long-audio threshold (30 s @ 16 kHz) above which VAD chunking + 2 parallel workers engage.
+    public static let vadChunkThresholdSamples = 30 * 16_000
+
     public nonisolated let directory: URL
     private var engine: WhisperKit?
     private var tokenizer: LocalWhisperTokenizer?
     private var loading: Task<(WhisperKit, LocalWhisperTokenizer), Error>?
+    private var hasCompletedDummyWarmup = false
 
     public init(directory: URL) {
         self.directory = directory
@@ -25,15 +39,77 @@ public actor WhisperLocalDictation {
     public nonisolated var backendID: String { Self.backendIdentifier }
     public nonisolated var isReady: Bool { WhisperMeetingTranscriber.readyModelURL(in: directory) != nil }
 
+    /// Loads CoreML weights and runs a 1-second silent dummy inference so the first real dictation
+    /// avoids CoreML/ANE cold-start specialization lag.
     public func prewarm() async {
         guard isReady else { return }
-        _ = try? await ensureLoaded()
+        do {
+            let (wk, _) = try await ensureLoaded()
+            guard !hasCompletedDummyWarmup else { return }
+            let started = ProcessInfo.processInfo.systemUptime
+            let dummySamples = [Float](repeating: 0, count: 16_000)
+            let lang = Self.resolveLanguage(explicitHint: nil, preferredLanguage: nil)
+            let options = DecodingOptions(
+                verbose: false,
+                task: .transcribe,
+                language: lang,
+                temperature: 0,
+                temperatureFallbackCount: 0,
+                usePrefillPrompt: true,
+                detectLanguage: false,
+                skipSpecialTokens: true,
+                withoutTimestamps: true,
+                wordTimestamps: false,
+                suppressBlank: true,
+                noSpeechThreshold: 0.75,
+                concurrentWorkerCount: 1,
+                chunkingStrategy: ChunkingStrategy.none
+            )
+            _ = try? await wk.transcribe(audioArray: dummySamples, decodeOptions: options)
+            hasCompletedDummyWarmup = true
+            let elapsedMs = (ProcessInfo.processInfo.systemUptime - started) * 1000
+            Self.log.info("local_prewarm_ready warmup_ms=\(elapsedMs, privacy: .public)")
+        } catch {
+            Self.log.notice("local_prewarm_failed err=\(String(describing: type(of: error)), privacy: .public)")
+        }
     }
 
     public func unload() async {
         if let engine { await engine.unloadModels() }
         engine = nil
         tokenizer = nil
+        hasCompletedDummyWarmup = false
+    }
+
+    /// Always pins an allowed language (`ko` or `en`) from the explicit hint or UI preference,
+    /// preventing WhisperKit auto-detect from misclassifying KO/EN speech into `ja`/`zh`.
+    public nonisolated static func resolveLanguage(
+        explicitHint: String?,
+        preferredLanguage: String?,
+        allowed: [String] = SpeechLanguagePolicy.allowedLanguages
+    ) -> String {
+        if let hint = SpeechLanguagePolicy.validatedHint(explicitHint, allowed: allowed) {
+            return hint
+        }
+        if let pref = SpeechLanguagePolicy.validatedHint(preferredLanguage, allowed: allowed) {
+            return pref
+        }
+        return allowed.first ?? "ko"
+    }
+
+    /// Builds the deterministic WhisperKit decoding plan for a given 16 kHz sample length.
+    /// Audio longer than 30 s uses VAD chunking + 2 parallel workers; temperatureFallbackCount is capped at 1.
+    public nonisolated static func decodingPlan(sampleCount: Int, language: String, relaxed: Bool) -> LocalDecodingPlan {
+        let isLongAudio = sampleCount > vadChunkThresholdSamples
+        return LocalDecodingPlan(
+            language: language,
+            detectLanguage: false,
+            temperatureFallbackCount: 1,
+            useVADChunking: isLongAudio,
+            concurrentWorkerCount: isLongAudio ? 2 : 1,
+            noSpeechThreshold: relaxed ? 0.9 : 0.75,
+            maxNoSpeechProb: relaxed ? 0.92 : 0.8
+        )
     }
 
     /// Ordered allowed languages for explicit fallback decoding (preferred language first).
@@ -87,28 +163,31 @@ public actor WhisperLocalDictation {
     }
 
     /// Transcribes 24 kHz mono Int16 PCM audio locally using WhisperKit + `promptTokens`.
-    /// Enforces `SpeechLanguagePolicy.allowedLanguages` (en + ko only); unsupported language hints
-    /// are gracefully ignored, and auto-detect misses on real speech retry with explicit ko/en.
+    /// Always pins an allowed language (`ko` or `en`) from the explicit hint or UI preference so
+    /// WhisperKit never auto-detects into `ja`/`zh` and triggers a full second decode pass.
+    /// Over 30 s, enables VAD chunking with 2 concurrent workers and `temperatureFallbackCount: 1`.
     public func transcribe(pcm24kMono: Data, languageHint: String? = nil, promptTerms: [String], preferredLanguage: String? = nil) async throws -> String {
         if SpeechLanguagePolicy.isUnsupportedExplicitHint(languageHint) {
             return ""
         }
         let resolvedHint = SpeechLanguagePolicy.validatedHint(languageHint)
+        let pinnedLanguage = Self.resolveLanguage(explicitHint: resolvedHint, preferredLanguage: preferredLanguage)
         let samples = Self.resample24kInt16To16kFloat(pcm24kMono)
         guard samples.count >= 1600 else { return "" } // < 0.1 s
         let (wk, tok) = try await ensureLoaded()
         let promptString = Self.buildPromptString(terms: promptTerms)
         let promptTokens: [Int]? = promptString.isEmpty ? nil : tok.encode(text: " " + promptString)
 
-        func run(language: String?, tokens: [Int]?, relaxed: Bool) async throws -> (detected: String, text: String) {
+        func run(language: String, tokens: [Int]?, relaxed: Bool) async throws -> (detected: String, text: String) {
+            let plan = Self.decodingPlan(sampleCount: samples.count, language: language, relaxed: relaxed)
             let options = DecodingOptions(
                 verbose: false,
                 task: .transcribe,
-                language: language,
+                language: plan.language,
                 temperature: 0,
-                temperatureFallbackCount: 2,
+                temperatureFallbackCount: plan.temperatureFallbackCount,
                 usePrefillPrompt: true,
-                detectLanguage: language == nil,
+                detectLanguage: plan.detectLanguage,
                 skipSpecialTokens: true,
                 withoutTimestamps: true,
                 wordTimestamps: false,
@@ -116,15 +195,15 @@ public actor WhisperLocalDictation {
                 suppressBlank: true,
                 compressionRatioThreshold: 2.4,
                 logProbThreshold: -1.0,
-                noSpeechThreshold: relaxed ? 0.9 : 0.75,
-                concurrentWorkerCount: 1
+                noSpeechThreshold: plan.noSpeechThreshold,
+                concurrentWorkerCount: plan.concurrentWorkerCount,
+                chunkingStrategy: plan.useVADChunking ? .vad : ChunkingStrategy.none
             )
             let results = try await wk.transcribe(audioArray: samples, decodeOptions: options)
-            let detected = results.first?.language ?? ""
-            let maxNoSpeech: Float = relaxed ? 0.92 : 0.8
+            let detected = results.first?.language ?? plan.language
             let text = results
                 .flatMap(\.segments)
-                .filter { $0.noSpeechProb < maxNoSpeech && $0.compressionRatio < 2.8 }
+                .filter { $0.noSpeechProb < plan.maxNoSpeechProb && $0.compressionRatio < 2.8 }
                 .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
@@ -132,20 +211,27 @@ public actor WhisperLocalDictation {
             return (detected, text)
         }
 
-        let outcome = try await Self.decodeWithFallback(
-            audioSamplesCount: samples.count,
-            explicitHint: resolvedHint,
-            preferredLanguage: preferredLanguage,
-            primary: { try await run(language: resolvedHint, tokens: promptTokens, relaxed: false) },
-            fallback: { lang in try await run(language: lang, tokens: nil, relaxed: true) }
-        )
-        let audioSeconds = Double(samples.count) / 16_000.0
-        if let used = outcome.fallbackUsed {
-            Self.log.notice("local_fallback_recovered lang=\(used, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
-        } else if outcome.text.isEmpty, let reason = outcome.emptyReason {
-            Self.log.notice("local_decode_empty reason=\(reason, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
+        let primary = try await run(language: pinnedLanguage, tokens: promptTokens, relaxed: false)
+        hasCompletedDummyWarmup = true
+        let primaryText = primary.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !primaryText.isEmpty && SpeechLanguagePolicy.isAllowedTranscript(primaryText, detectedLanguage: pinnedLanguage) {
+            return primaryText
         }
-        return outcome.text
+
+        // Only if a substantial recording produced empty/filtered output (e.g., prompt noise or high noSpeechProb),
+        // retry once without promptTokens in the pinned language. Never re-decode due to language auto-detect.
+        guard samples.count >= Self.fallbackMinSamples else {
+            return ""
+        }
+        let relaxed = try await run(language: pinnedLanguage, tokens: nil, relaxed: true)
+        let relaxedText = relaxed.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let audioSeconds = Double(samples.count) / 16_000.0
+        if !relaxedText.isEmpty && SpeechLanguagePolicy.isAllowedTranscript(relaxedText, detectedLanguage: pinnedLanguage) {
+            Self.log.notice("local_relaxed_recovered lang=\(pinnedLanguage, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
+            return relaxedText
+        }
+        Self.log.notice("local_decode_empty lang=\(pinnedLanguage, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
+        return ""
     }
 
     private func ensureLoaded() async throws -> (WhisperKit, LocalWhisperTokenizer) {
