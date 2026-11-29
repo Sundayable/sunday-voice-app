@@ -72,6 +72,7 @@ Section "Uninstall"
   ReadRegStr $0 HKCU "Software\Classes\ca.sundayable.sunday-voice\shell\open\command" ""
   StrCmp $0 '"$INSTDIR\SundayVoice.exe" "%1"' 0 +2
   DeleteRegKey HKCU "Software\Classes\ca.sundayable.sunday-voice"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SundayVoice"
   DeleteRegKey HKCU "Software\Sundayable\SundayVoiceWindows"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SundayVoiceWindows"
   !include "${REMOVEFILES}"

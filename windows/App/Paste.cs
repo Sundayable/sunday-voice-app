@@ -6,7 +6,7 @@ internal static class Paste
 {
     private const string ExcludeClipboardHistory = "ExcludeClipboardContentFromMonitorProcessing";
 
-    internal static async Task<bool> InsertAsync(Native.Target target, string text)
+    internal static async Task<bool> InsertAsync(Native.Target target, string text, bool restore = true)
     {
         for (int i = 0; i < 20 && ModifiersDown(); i++) await Task.Delay(25);
         if (!HasTarget(target) || ModifiersDown()) return false;
@@ -34,7 +34,7 @@ internal static class Paste
         }
         finally
         {
-            for (int attempt = 0; attempt < 4 && Native.GetClipboardSequenceNumber() == sequence; attempt++)
+            for (int attempt = 0; restore && attempt < 4 && Native.GetClipboardSequenceNumber() == sequence; attempt++)
             {
                 try
                 {

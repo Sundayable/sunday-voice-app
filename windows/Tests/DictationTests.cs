@@ -60,4 +60,58 @@ public sealed class DictationTests
         Assert.Equal(0, settings.MouseButton);
         Assert.NotEqual(Guid.Empty, settings.InstallId);
     }
+
+    [Fact]
+    public void ShortcutsRoundTripAndMigrateTheMouseButton()
+    {
+        foreach (var shortcut in new[] { Shortcut.DefaultDictate, Shortcut.DefaultEnglish, new Shortcut(Mods.Ctrl | Mods.Shift, 0x78, 0), new Shortcut(Mods.None, 0, Shortcut.MouseBack) })
+            Assert.Equal(shortcut, Shortcut.Parse(shortcut.ToString()));
+        Assert.Null(Shortcut.Parse("0:0:0"));
+        Assert.Null(Shortcut.Parse("garbage"));
+
+        var settings = new Settings { MouseButton = 1 };
+        Assert.Equal(Shortcut.DefaultDictate, settings.Get(VoiceAction.Dictate, false));
+        Assert.Equal(new Shortcut(Mods.None, 0, Shortcut.MouseBack), settings.Get(VoiceAction.Dictate, true));
+        settings.Set(VoiceAction.Dictate, false, null);
+        Assert.Null(settings.Get(VoiceAction.Dictate, false));
+        settings.RestoreDefaultShortcuts();
+        Assert.Equal(Shortcut.DefaultDictate, settings.Get(VoiceAction.Dictate, false));
+        Assert.Null(settings.Get(VoiceAction.Dictate, true));
+        Assert.Equal(2, settings.Bindings().Count());
+    }
+
+    [Theory]
+    [InlineData(0, 0x41, 0, "keys.typingKey")]   // A
+    [InlineData(4, 0x41, 0, "keys.typingKey")]   // Shift+A
+    [InlineData(4, 0, 0, "keys.typingKey")]      // Shift alone
+    [InlineData(8, 0, 0, "keys.typingKey")]      // Win alone
+    [InlineData(8, 0x44, 0, "keys.takenByApp")]  // Win+D
+    [InlineData(2, 0x09, 0, "keys.takenByApp")]  // Alt+Tab
+    [InlineData(1, 0x43, 0, "keys.takenByApp")]  // Ctrl+C
+    [InlineData(9, 0, 0, null)]                  // Ctrl+Win
+    [InlineData(16, 0, 0, null)]                 // Right Ctrl
+    [InlineData(0, 0x7B, 0, null)]               // F12
+    [InlineData(0, 0, 2, null)]                  // Mouse forward
+    public void FlagsShortcutsThatBreakTyping(int mods, int key, int mouse, string? problem) =>
+        Assert.Equal(problem, new Shortcut((Mods)mods, key, mouse).Problem());
+
+    [Theory]
+    [InlineData("내일 3시에 Google Meet 링크 보내 주세요", "Please send the Google Meet link at 3 tomorrow.", true)]
+    [InlineData("내일 3시에 Google Meet 링크 보내 주세요", "Please send the Google Meet link at 4 tomorrow.", false)]
+    [InlineData("내일 3시에 Google Meet 링크 보내 주세요", "내일 3시에 링크 보내 주세요.", false)]
+    public void EnglishRewriteKeepsProtectedDetails(string source, string english, bool accept) =>
+        Assert.Equal(accept ? english : TextCleanup.Finish(source), TextCleanup.GuardEnglish(source, english));
+
+    [Fact]
+    public void EveryStringHasEnglishAndKorean()
+    {
+        using var stream = typeof(Settings).Assembly.GetManifestResourceStream("SundayVoice.Strings.tsv")!;
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            var columns = line.Split('\t');
+            Assert.Equal(3, columns.Length);
+            Assert.All(columns, column => Assert.False(string.IsNullOrWhiteSpace(column)));
+        }
+    }
 }

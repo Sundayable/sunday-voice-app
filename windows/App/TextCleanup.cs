@@ -29,6 +29,16 @@ internal static class TextCleanup
         return Finish(cleaned);
     }
 
+    /// Dictate in English: accept an English rewrite only when it keeps URLs, emails, handles and numbers.
+    internal static string GuardEnglish(string source, string english)
+    {
+        english = english.Trim();
+        if (!IsSupported(english) || Regex.IsMatch(english, Hangul) || english.Length > source.Length * 3 + 40
+            || !Values(source, Protected).ToHashSet(StringComparer.Ordinal).IsSubsetOf(Values(english, Protected)))
+            return Finish(source);
+        return english;
+    }
+
     private static IEnumerable<string> Values(string text, string pattern) =>
         Regex.Matches(text, pattern).Select(match => match.Value.TrimEnd('.', ',', '!', '?', ')'));
 

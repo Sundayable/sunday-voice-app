@@ -38,22 +38,31 @@ internal static class Audio
 
 internal sealed class Microphone : IDisposable
 {
-    private readonly WaveInEvent input = new()
-    {
-        DeviceNumber = -1,
-        WaveFormat = new WaveFormat(Audio.CaptureRate, 16, 1),
-        BufferMilliseconds = 30,
-        NumberOfBuffers = 3
-    };
+    private readonly WaveInEvent input;
     private readonly MemoryStream audio = new();
     private readonly TaskCompletionSource<byte[]> stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal Microphone()
+    /// Raised on the capture thread with the peak level (0–1) of each 30 ms buffer.
+    internal event Action<float>? Level;
+
+    internal Microphone(int device = -1)
     {
+        input = new WaveInEvent
+        {
+            DeviceNumber = device >= 0 && device < WaveInEvent.DeviceCount ? device : -1,
+            WaveFormat = new WaveFormat(Audio.CaptureRate, 16, 1),
+            BufferMilliseconds = 30,
+            NumberOfBuffers = 3
+        };
         input.DataAvailable += (_, args) =>
         {
             int allowed = Math.Min(args.BytesRecorded, Audio.MaxBytes - (int)audio.Length);
             audio.Write(args.Buffer, 0, allowed);
+            if (Level is null) return;
+            int peak = 0;
+            for (int i = 0; i + 1 < args.BytesRecorded; i += 2)
+                peak = Math.Max(peak, Math.Abs((int)BinaryPrimitives.ReadInt16LittleEndian(args.Buffer.AsSpan(i))));
+            Level(Math.Min(1f, MathF.Sqrt(peak / 32768f) * 1.15f));
         };
         input.RecordingStopped += (_, args) =>
         {
@@ -63,6 +72,17 @@ internal sealed class Microphone : IDisposable
     }
 
     internal Task<byte[]> Completion => stopped.Task;
+
+    internal static string[] DeviceNames()
+    {
+        var names = new string[WaveInEvent.DeviceCount];
+        for (int i = 0; i < names.Length; i++)
+        {
+            try { names[i] = WaveInEvent.GetCapabilities(i).ProductName; }
+            catch (NAudio.MmException) { names[i] = $"#{i + 1}"; }
+        }
+        return names;
+    }
     internal void Start() => input.StartRecording();
     internal void Stop() => input.StopRecording();
 
