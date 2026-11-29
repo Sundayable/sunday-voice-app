@@ -4854,13 +4854,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Click to open the meeting transcript."
+            "value": "Click to open."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "클릭하면 미팅 전사본이 열려요."
+            "value": "클릭하면 바로 열려요."
           }
         }
       }
@@ -5092,13 +5092,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your recording is saved. You can close your Mac. Transcription continues when you reopen it."
+            "value": "Recording saved. You can close your Mac—transcription resumes when you open it."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "녹음이 저장됐어요. 맥을 닫아도 다시 열면 이어서 전사해요."
+            "value": "녹음이 저장됐어요. Mac을 닫아도 다시 열면 이어서 전사돼요."
           }
         }
       }
