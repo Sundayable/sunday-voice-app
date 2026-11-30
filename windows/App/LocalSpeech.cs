@@ -82,22 +82,35 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
         }
     }
 
-    /// Free Local Mode never auto-detects the language (Mac 0.3.40): Korean or English is pinned
-    /// from the app language, the Windows display language or an installed Korean keyboard.
-    internal static string PinnedLanguage(string preference) => preference switch
+    internal static readonly string[] AllowedLanguages = ["ko", "en"];
+
+    /// Explicit English mode pins "en"; "original / as spoken" always uses "auto" (restricted to
+    /// Korean + English via DetectLanguageWithProbability) so an English UI never forces Korean speech
+    /// into broken English translation (Mac 0.3.41 parity).
+    internal static string ResolveActionLanguage(VoiceAction action) =>
+        action == VoiceAction.English ? "en" : "auto";
+
+    /// Startup GPU prewarm language only — never used to force-pin dictation output language.
+    internal static string PrewarmLanguage(string preference) => preference switch
     {
         "ko" => "ko",
         "en" => "en",
         _ when Strings.Korean => "ko",
         _ when InputLanguage.InstalledInputLanguages.Cast<InputLanguage>().Any(l => l.Culture.TwoLetterISOLanguageName == "ko") => "ko",
-        _ => "en"
+        _ => "ko"
     };
+
+    internal static string ChooseDetectedLanguage(string? detected) =>
+        string.Equals(detected, "en", StringComparison.OrdinalIgnoreCase) ? "en" : "ko";
+
+    internal static bool ShouldUseMixedPrompt(LocalModel choice, string language) =>
+        choice.MixedPrompt && string.Equals(language, "ko", StringComparison.OrdinalIgnoreCase);
 
     internal Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation) =>
         TranscribePinnedAsync(audio, language, progress, cancellation);
 
-    /// One pinned decode. Only when the result is not Korean/English text (rare) does it retry once
-    /// in the other language, matching the Mac temperature-fallback-of-one behaviour.
+    /// Restricted {ko, en} language detection for "auto" (original / as spoken) followed by one
+    /// decode in that detected language, or direct pinned decode for explicit "ko"/"en".
     internal async Task<string> TranscribePinnedAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation)
     {
         if (!IsReady) throw new VoiceError("ModelNeeded");
@@ -106,11 +119,14 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
         try
         {
             currentProgress = progress;
+            string resolved = language is "ko" or "en"
+                ? language
+                : DetectAllowedLanguage(samples);
             // Stray characters from another script are removed instead of discarding the whole
             // decode, which used to drop entire 10-22 s streaming chunks.
-            string text = TextCleanup.StripUnsupported(await DecodeAsync(Processor(language), samples, cancellation));
+            string text = TextCleanup.StripUnsupported(await DecodeAsync(Processor(resolved), samples, cancellation));
             if (!TextCleanup.IsSupported(text) && audio.Length >= Audio.CaptureRate * sizeof(short) * 0.8)
-                text = TextCleanup.StripUnsupported(await DecodeAsync(Processor(language == "ko" ? "en" : "ko"), samples, cancellation));
+                text = TextCleanup.StripUnsupported(await DecodeAsync(Processor(resolved == "ko" ? "en" : "ko"), samples, cancellation));
             return TextCleanup.IsSupported(text) ? TextCleanup.Finish(text) : "";
         }
         finally
@@ -118,6 +134,13 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
             currentProgress = null;
             gate.Release();
         }
+    }
+
+    private string DetectAllowedLanguage(float[] samples)
+    {
+        var detector = Processor("ko");
+        var (detected, _) = detector.DetectLanguageWithProbability(samples, AllowedLanguages);
+        return ChooseDetectedLanguage(detected);
     }
 
     /// One reusable processor per language: building one allocates GPU state, so it is done once.
@@ -128,7 +151,7 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
         factory ??= OpenModel();
         var builder = factory.CreateBuilder().WithLanguage(language).WithThreads(Threads).WithNoContext()
             .WithProgressHandler(percent => currentProgress?.Report(percent));
-        if (model.MixedPrompt) builder = builder.WithPrompt(LocalModel.Prompt);
+        if (ShouldUseMixedPrompt(model, language)) builder = builder.WithPrompt(LocalModel.Prompt);
         var processor = builder.Build();
         processors[language] = processor;
         return processor;

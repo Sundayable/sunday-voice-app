@@ -5,7 +5,7 @@ enum RewriteTier: String, Sendable { case primary, fallback }
 /// What the server hands back for opening the OpenAI Realtime transcription socket.
 struct STTSessionGrant: Decodable, Sendable {
     struct Session: Decodable, Sendable {
-        var delay: String
+        var delay: String?
         var prompt: String
         var keywords: [String]
         var languages: [String]

@@ -61,7 +61,7 @@ final class RealtimeSTTSocket: TranscriptionSocket {
     private var grant: STTSessionGrant?
     private var bounded: BoundedSTTTransport?
     private let transcribePCM: @Sendable (Data, @escaping @Sendable (String) -> Void) async throws -> String
-    var preferredPauseSeconds: Double? { bounded != nil || grant?.transport == "relay-v1" ? 6 : nil }
+    var preferredPauseSeconds: Double? { bounded != nil ? 6 : nil }
     var maximumIdleAge: Double { grant?.transport == "relay-v1" ? 50 : 600 }
     var maximumTurns: Int { grant?.transport == "relay-v1" ? 1 : .max }
     private var promptUpdates = 0
@@ -221,10 +221,12 @@ final class RealtimeSTTSocket: TranscriptionSocket {
 
     static func sessionUpdate(_ grant: STTSessionGrant, prompt: String, eventID: String? = nil) -> [String: Any] {
         let languages = SpeechLanguagePolicy.filter(grant.session.languages)
+        var transcription: [String: Any] = ["model": grant.model, "languages": languages,
+                                            "prompt": prompt, "keywords": grant.session.keywords]
+        if let delay = grant.session.delay, !delay.isEmpty { transcription["delay"] = delay }
         var update: [String: Any] = ["type": "session.update", "session": ["type": "transcription", "audio": ["input": [
             "format": ["type": "audio/pcm", "rate": 24000],
-            "transcription": ["model": grant.model, "languages": languages, "delay": grant.session.delay,
-                              "prompt": prompt, "keywords": grant.session.keywords],
+            "transcription": transcription,
             "turn_detection": NSNull()]]]]
         if let eventID { update["event_id"] = eventID }
         return update

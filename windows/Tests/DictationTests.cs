@@ -195,4 +195,20 @@ public sealed class DictationTests
         Assert.Null(LocalSpeech.ParseDiscrete(["ggml_vulkan: 0 = Intel(R) Iris(R) Xe Graphics | uma: 1 | fp16: 1"]));
         Assert.Null(LocalSpeech.ParseDiscrete([]));
     }
+
+    [Fact]
+    public void OriginalAsSpokenNeverPinsToUiLanguageAndKeepsMixedPromptKoreanOnly()
+    {
+        Assert.Equal("auto", LocalSpeech.ResolveActionLanguage(VoiceAction.Dictate));
+        Assert.Equal("en", LocalSpeech.ResolveActionLanguage(VoiceAction.English));
+        Assert.Equal(["ko", "en"], LocalSpeech.AllowedLanguages);
+        Assert.Equal("ko", LocalSpeech.ChooseDetectedLanguage("ko"));
+        Assert.Equal("en", LocalSpeech.ChooseDetectedLanguage("en"));
+        Assert.Equal("en", LocalSpeech.ChooseDetectedLanguage("EN"));
+        Assert.Equal("ko", LocalSpeech.ChooseDetectedLanguage("ja"));
+        Assert.Equal("ko", LocalSpeech.ChooseDetectedLanguage(null));
+        Assert.True(LocalSpeech.ShouldUseMixedPrompt(LocalModel.Turbo, "ko"));
+        Assert.False(LocalSpeech.ShouldUseMixedPrompt(LocalModel.Turbo, "en"));
+        Assert.False(LocalSpeech.ShouldUseMixedPrompt(LocalModel.Base, "ko"));
+    }
 }

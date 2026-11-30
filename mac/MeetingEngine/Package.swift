@@ -15,6 +15,6 @@ let package = Package(
         .target(name: "LocalMeetingEngine", dependencies: [.product(name: "WhisperKit", package: "argmax-oss-swift"),
                                                      .product(name: "SpeakerKit", package: "argmax-oss-swift")]),
         .executableTarget(name: "MeetingEngineCheck", dependencies: ["LocalMeetingEngine"]),
-        .testTarget(name: "LocalMeetingEngineTests", dependencies: ["LocalMeetingEngine"]),
+        .testTarget(name: "LocalMeetingEngineTests", dependencies: ["LocalMeetingEngine"], resources: [.copy("Fixtures")]),
     ]
 )
