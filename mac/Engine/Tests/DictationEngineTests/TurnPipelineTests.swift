@@ -536,4 +536,36 @@ final class TurnPipelineTests: XCTestCase {
         XCTAssertFalse(pipeline.isBusy)
     }
 
+    func testRelayTransportKeepsUnbrokenUtteranceWithout6SecondPauseChop() async throws {
+        // Live-streaming relay-v1 must not split utterances at 6 s pauses (restoring 0.3.8 unbroken accuracy).
+        let boundedGrant = STTSessionGrant(
+            client_secret: "",
+            expires_at: 0,
+            url: URL(string: "https://voice.sundayable.com/api/stt/transcribe")!,
+            model: "gpt-transcribe",
+            session: .init(delay: "minimal", prompt: "Base.", keywords: [], languages: ["ko", "en"]),
+            replacements: [],
+            transport: "bounded-pcm-v1"
+        )
+        let boundedSocket = RealtimeSTTSocket(
+            mintSession: { boundedGrant },
+            makeWebSocket: { _ in throw FailureCode("unexpected_socket") },
+            transcribePCM: { _ in "ok" }
+        )
+        try await boundedSocket.connect()
+        XCTAssertEqual(boundedSocket.preferredPauseSeconds, 6, "bounded-pcm-v1 keeps 6 s pause commits")
+
+        // Verify a live streaming socket (preferredPauseSeconds == nil) keeps a 12 s utterance with pauses as 1 unbroken segment.
+        let (pipeline, socket) = make(FakeRewriter { text, _ in text })
+        XCTAssertNil(socket.preferredPauseSeconds)
+        await pipeline.start(id: "unbroken-12s", mode: .bilingual, app: nil)
+        let speech = Data(repeating: 0x10, count: 48_000 * 7) // 7 s speech
+        let pause = Data(count: 48_000 / 2)                   // 0.5 s pause after 7 s
+        let tail = Data(repeating: 0x10, count: 48_000 * 4)   // 4 s speech
+        pipeline.audio(speech); pipeline.audio(pause); pipeline.audio(tail)
+        XCTAssertEqual(socket.commits, 0, "11.5 s utterance with mid-sentence pause must not chop mid-speech")
+        pipeline.stop()
+        XCTAssertEqual(socket.commits, 1, "Entire utterance commits as one unbroken segment on release")
+    }
+
 }

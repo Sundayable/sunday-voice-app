@@ -225,13 +225,13 @@ internal sealed class VoiceTray : ApplicationContext
         if (!useCloud && !local.IsReady && !local.IsDownloading) _ = DownloadAsync();
     }
 
-    internal string DictationLanguage => LocalSpeech.PinnedLanguage(Settings.Language);
+    internal string PrewarmLanguage => LocalSpeech.PrewarmLanguage(Settings.Language);
 
     private void Prewarm()
     {
         var engine = Engine;
         if (!engine.IsReady || engine.Prewarmed) return;
-        string language = DictationLanguage;
+        string language = PrewarmLanguage;
         _ = Task.Run(async () =>
         {
             try { await engine.PrewarmAsync(language, closing.Token); }
@@ -425,7 +425,7 @@ internal sealed class VoiceTray : ApplicationContext
         }
         var current = new Microphone(MicrophoneIndex(), finishInCloud ? Audio.MaxSeconds : Audio.LocalMaxSeconds);
         current.Level += overlay.SetLevel;
-        streaming = finishInCloud ? null : new LocalStreamingSession(Engine, DictationLanguage, closing.Token);
+        streaming = finishInCloud ? null : new LocalStreamingSession(Engine, LocalSpeech.ResolveActionLanguage(action), closing.Token);
         if (streaming is { } session) current.Data += session.Append;
         try { current.Start(); }
         catch (Exception error) when (error is NAudio.MmException or InvalidOperationException)
@@ -486,11 +486,11 @@ internal sealed class VoiceTray : ApplicationContext
                     usedCloud = false;
                     Settings.PreferCloud = false;
                     Save();
-                    text = await RecognizeLocalAsync(audio, null);
+                    text = await RecognizeLocalAsync(audio, null, action);
                     Notify("LocalFallback", alert: true);
                 }
             }
-            else text = await RecognizeLocalAsync(audio, session);
+            else text = await RecognizeLocalAsync(audio, session, action);
             if (string.IsNullOrWhiteSpace(text)) { overlay.Show(PillState.Error, Get("error.noSpeech")); return; }
             if (closing.IsCancellationRequested) return;
             LastText = text;
@@ -540,14 +540,15 @@ internal sealed class VoiceTray : ApplicationContext
         }
     }
 
-    /// Streaming result when every chunk succeeded, otherwise one pinned decode of the full audio.
-    private async Task<string> RecognizeLocalAsync(byte[] audio, LocalStreamingSession? session)
+    /// Streaming result when every chunk succeeded, otherwise one auto-detected {ko, en} decode of the full audio.
+    private async Task<string> RecognizeLocalAsync(byte[] audio, LocalStreamingSession? session, VoiceAction action)
     {
         var progress = new Progress<int>(overlay.SetProgress);
         if (session is not null && await Task.Run(() => session.FinishAsync(progress), closing.Token) is { } streamed)
             return TextCleanup.Finish(streamed);
         var engine = Engine;
-        return await Task.Run(() => engine.TranscribeAsync(audio, DictationLanguage, progress, closing.Token), closing.Token);
+        string language = LocalSpeech.ResolveActionLanguage(action);
+        return await Task.Run(() => engine.TranscribeAsync(audio, language, progress, closing.Token), closing.Token);
     }
 
     // Tray menu -----------------------------------------------------------------------------
