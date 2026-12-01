@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.Win32;
 using static SundayVoice.Strings;
 
@@ -28,9 +30,16 @@ internal sealed class VoiceTray : ApplicationContext
     private readonly LocalSpeech local;
     private readonly LocalSpeech turbo;
     private readonly System.Windows.Forms.Timer duration = new() { Interval = Audio.MaxSeconds * 1000 };
+    private readonly System.Windows.Forms.Timer retentionTimer = new() { Interval = 6 * 3600 * 1000 };
+    private readonly System.Threading.Timer hangWatchdog;
+    private readonly List<string> breadcrumbs = [];
+    private readonly HashSet<string> recordedSteps = [];
+    private long lastUiPongTicks = Stopwatch.GetTimestamp();
+    private bool reportedHangThisSession;
     private LocalStreamingSession? streaming;
     private SettingsWindow? settingsWindow;
     private Onboarding? onboarding;
+    private FeedbackDialog? feedbackDialog;
     private CancellationTokenSource? signIn;
     private Microphone? microphone;
     private Native.Target target;
@@ -73,21 +82,38 @@ internal sealed class VoiceTray : ApplicationContext
             Hooks.Cancelled += _ => invoker.BeginInvoke(CancelRecording);
             ApplyShortcuts(save: false);
         }
-        catch (Win32Exception) { Notify("HookFailed", alert: true); }
+        catch (Win32Exception)
+        {
+            Notify("HookFailed", alert: true);
+            RecordDiagnosticError("hook_failed");
+        }
         if (firstLaunch)
         {
             OpenAtLogin = true;
             Save();
         }
+        bool showDiagNotice = Settings.ApplyDefaultOnMigrationIfNeeded();
         // First launch after an install or update: show what the keys and mouse button are.
         bool updated = Settings.LastVersion != Settings.VersionText;
         Settings.LastVersion = Settings.VersionText;
-        if (updated) Save();
+        if (updated || showDiagNotice) Save();
+        LoadBreadcrumbs();
+        AppendBreadcrumb("app_launch", null);
+        CheckPendingCrashMarker();
+        retentionTimer.Tick += (_, _) => RecordRetentionIfNeeded();
+        retentionTimer.Start();
+        hangWatchdog = new System.Threading.Timer(_ => CheckUiResponsiveness(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         Prewarm();
         invoker.BeginInvoke(async () =>
         {
+            RecordFirstLaunchIfNeeded();
+            RecordRetentionIfNeeded();
             if (!Settings.OnboardingDone) OpenOnboarding();
-            else if (updated) OpenSettings(0);
+            else
+            {
+                if (updated) OpenSettings(0);
+                if (showDiagNotice) tray.ShowBalloonTip(7000, "Sunday Voice", Get("hud.diagnosticsNotice"), ToolTipIcon.Info);
+            }
             if (cloud.HasSession) await RefreshAsync();
         });
     }
@@ -263,11 +289,161 @@ internal sealed class VoiceTray : ApplicationContext
         {
             TurboPercent = -1;
             Notify("ob.localModel.failed", alert: true);
+            RecordDiagnosticError("model_download_failed");
         }
         finally { Changed?.Invoke(); }
     }
 
-    internal void SetStats(bool value) { Settings.ShareStats = value; Save(); }
+    internal void SetStats(bool value)
+    {
+        Settings.SetShareStatsByUser(value);
+        Save();
+        if (value)
+        {
+            RecordFirstLaunchIfNeeded();
+            RecordRetentionIfNeeded();
+        }
+    }
+
+    internal void SetUpdateChannel(bool beta)
+    {
+        Settings.UpdateChannel = beta ? "beta" : "stable";
+        Save();
+        Changed?.Invoke();
+    }
+
+    internal void OpenFeedback()
+    {
+        if (feedbackDialog is null || feedbackDialog.IsDisposed) feedbackDialog = new FeedbackDialog(this);
+        Present(feedbackDialog);
+    }
+
+    internal async Task<bool> SubmitFeedbackAsync(Guid id, string category, string message, string? contactEmail, bool attachLogs)
+    {
+        try
+        {
+            string? logs = attachLogs ? string.Join("\n", breadcrumbs) : null;
+            Guid? installId = Settings.ShareStats ? Settings.InstallId : null;
+            await cloud.SubmitFeedbackAsync(id, category, message, contactEmail, attachLogs, logs, installId, Settings.NormalizedChannel, InCloud, closing.Token);
+            return true;
+        }
+        catch (Exception error) when (IsRecoverable(error)) { return false; }
+    }
+
+    internal void RecordOnboardingStep(string step)
+    {
+        if (!recordedSteps.Add(step)) return;
+        AppendBreadcrumb("onboarding_step", step);
+        if (!Settings.ShareStats) return;
+        EnsureFirstSeenDay();
+        _ = ReportAsync(() => cloud.RecordStatsAsync(
+            Settings.InstallId, InCloud, Settings.NormalizedChannel, onboardingStep: step, cancellation: closing.Token));
+    }
+
+    internal void RecordDiagnosticError(string rawCode)
+    {
+        string coarse = Settings.CoarseErrorCode(rawCode);
+        AppendBreadcrumb("error", coarse);
+        if (!Settings.ShareStats) return;
+        EnsureFirstSeenDay();
+        _ = ReportAsync(() => cloud.RecordStatsAsync(
+            Settings.InstallId, InCloud, Settings.NormalizedChannel, errorCode: coarse, cancellation: closing.Token));
+    }
+
+    private void RecordFirstLaunchIfNeeded()
+    {
+        if (!Settings.ShareStats || Settings.FirstLaunchSent) return;
+        EnsureFirstSeenDay();
+        Settings.FirstLaunchSent = true;
+        Save();
+        _ = ReportAsync(() => cloud.RecordStatsAsync(
+            Settings.InstallId, InCloud, Settings.NormalizedChannel, firstLaunch: true, cancellation: closing.Token));
+    }
+
+    private void RecordRetentionIfNeeded()
+    {
+        if (!Settings.ShareStats) return;
+        var due = Settings.DueRetentionPings(Settings);
+        if (due.Count == 0) { if (Settings.FirstSeenDay is not null) Save(); return; }
+        Save();
+        foreach (string ping in due)
+        {
+            string p = ping;
+            _ = ReportAsync(() => cloud.RecordStatsAsync(
+                Settings.InstallId, InCloud, Settings.NormalizedChannel, retentionPing: p, cancellation: closing.Token));
+        }
+    }
+
+    private void EnsureFirstSeenDay()
+    {
+        if (!string.IsNullOrEmpty(Settings.FirstSeenDay)) return;
+        Settings.FirstSeenDay = Settings.UtcDay();
+        Save();
+    }
+
+    private void CheckPendingCrashMarker()
+    {
+        try
+        {
+            if (!File.Exists(Settings.CrashMarkerFile)) return;
+            File.Delete(Settings.CrashMarkerFile);
+            RecordDiagnosticError("crash");
+        }
+        catch { }
+    }
+
+    private void CheckUiResponsiveness()
+    {
+        if (closing.IsCancellationRequested || invoker.IsDisposed || !invoker.IsHandleCreated) return;
+        double elapsedSeconds = Stopwatch.GetElapsedTime(Interlocked.Read(ref lastUiPongTicks)).TotalSeconds;
+        if (!reportedHangThisSession && elapsedSeconds > 9.0)
+        {
+            reportedHangThisSession = true;
+            RecordDiagnosticError("hang");
+        }
+        try
+        {
+            invoker.BeginInvoke(() => Interlocked.Exchange(ref lastUiPongTicks, Stopwatch.GetTimestamp()));
+        }
+        catch { }
+    }
+
+    private void LoadBreadcrumbs()
+    {
+        try
+        {
+            if (!File.Exists(Settings.BreadcrumbsFile)) return;
+            long cutoff = DateTimeOffset.UtcNow.AddDays(-7).ToUnixTimeSeconds();
+            foreach (string line in File.ReadLines(Settings.BreadcrumbsFile).TakeLast(150))
+            {
+                if (line.Length > 0 && line.Length < 1024) breadcrumbs.Add(line);
+            }
+            if (breadcrumbs.Count > 150) breadcrumbs.RemoveRange(0, breadcrumbs.Count - 150);
+            _ = cutoff;
+        }
+        catch { }
+    }
+
+    private void AppendBreadcrumb(string name, string? code)
+    {
+        try
+        {
+            string line = JsonSerializer.Serialize(new
+            {
+                at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                name,
+                code,
+                app_version = Settings.VersionText,
+                os_version = Settings.CoarseOsVersion(),
+                channel = Settings.NormalizedChannel,
+            });
+            breadcrumbs.Add(line);
+            if (breadcrumbs.Count > 150) breadcrumbs.RemoveAt(0);
+            Directory.CreateDirectory(Settings.Folder);
+            File.WriteAllLines(Settings.BreadcrumbsFile, breadcrumbs);
+        }
+        catch { }
+    }
 
     internal void ResetStats()
     {
@@ -300,6 +476,7 @@ internal sealed class VoiceTray : ApplicationContext
             ModelPercent = -1;
             ModelProgress?.Invoke(-1);
             Notify("DownloadFailed", alert: true);
+            RecordDiagnosticError("model_download_failed");
         }
         finally { Changed?.Invoke(); }
     }
@@ -379,12 +556,13 @@ internal sealed class VoiceTray : ApplicationContext
         catch (Exception error) when (IsRecoverable(error)) { return false; }
     }
 
-    /// Returns the message to show. Offers to open the install page when a newer beta exists.
+    /// Returns the message to show. Offers to open the install page when a newer build exists on the active channel.
     internal async Task<string> CheckUpdatesAsync(IWin32Window? owner = null)
     {
         try
         {
-            var feed = await api.GetFromJsonAsync<UpdateFeed>("/windows-beta.json", closing.Token);
+            string feedPath = Settings.NormalizedChannel == "beta" ? "/windows-beta-channel.json" : "/windows-beta.json";
+            var feed = await api.GetFromJsonAsync<UpdateFeed>(feedPath, closing.Token);
             if (feed is null || !Version.TryParse(feed.Version, out var latest)) throw new VoiceError("NetworkFailed");
             if (latest <= Settings.Version) return Get("UpToDate");
             var page = new TaskDialogPage
@@ -396,7 +574,11 @@ internal sealed class VoiceTray : ApplicationContext
             if (answer == TaskDialogButton.Yes) Cloud.OpenBrowser(Cloud.Origin + (Korean ? "/ko/install" : "/install") + "#windows-beta");
             return Format("UpdateAvailable", latest.ToString(3));
         }
-        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception) { return Get("NetworkFailed"); }
+        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception)
+        {
+            RecordDiagnosticError("update_check_failed");
+            return Get("NetworkFailed");
+        }
     }
 
     private sealed record UpdateFeed(string Version);
@@ -414,12 +596,13 @@ internal sealed class VoiceTray : ApplicationContext
     {
         if (busy || closing.IsCancellationRequested) return;
         if (destination.Window == 0 || destination.Focus == 0) return;
-        if (Native.IsNativePassword(destination)) { overlay.Show(PillState.Error, Get("error.password")); return; }
+        if (Native.IsNativePassword(destination)) { overlay.Show(PillState.Error, Get("error.password")); RecordDiagnosticError("secure_field"); return; }
         bool english = action == VoiceAction.English;
         finishInCloud = english || (InCloud && !accountBusy);
         if (!finishInCloud && !local.IsReady)
         {
             overlay.Show(PillState.Error, Get("dictation.localModelMissing"));
+            RecordDiagnosticError("local_model_missing");
             if (!local.IsDownloading) _ = DownloadAsync();
             return;
         }
@@ -432,6 +615,7 @@ internal sealed class VoiceTray : ApplicationContext
         {
             current.Dispose();
             overlay.Show(PillState.Error, Get("MicFailed"));
+            RecordDiagnosticError("mic_denied");
             return;
         }
         busy = true;
@@ -475,7 +659,8 @@ internal sealed class VoiceTray : ApplicationContext
             current.Level -= overlay.SetLevel;
             if (session is not null) current.Data -= session.Append;
             if (closing.IsCancellationRequested || cancelled == current) return;
-            if (audio.Length < Audio.MinBytes) { overlay.Show(PillState.Error, Get("error.tooShort")); return; }
+            if (audio.Length < Audio.MinBytes) { overlay.Show(PillState.Error, Get("error.tooShort")); RecordDiagnosticError("too_short"); return; }
+            var latencyWatch = Stopwatch.StartNew();
             overlay.Show(PillState.Processing, action: action);
             string text;
             if (usedCloud)
@@ -483,6 +668,7 @@ internal sealed class VoiceTray : ApplicationContext
                 try { (text, _) = await cloud.TranscribeAsync(audio, english, closing.Token); }
                 catch (ServiceError failure) when (failure.Status == HttpStatusCode.PaymentRequired && local.IsReady)
                 {
+                    RecordDiagnosticError("http_402");
                     usedCloud = false;
                     Settings.PreferCloud = false;
                     Save();
@@ -491,10 +677,11 @@ internal sealed class VoiceTray : ApplicationContext
                 }
             }
             else text = await RecognizeLocalAsync(audio, session, action);
-            if (string.IsNullOrWhiteSpace(text)) { overlay.Show(PillState.Error, Get("error.noSpeech")); return; }
+            if (string.IsNullOrWhiteSpace(text)) { overlay.Show(PillState.Error, Get("error.noSpeech")); RecordDiagnosticError("no_speech"); return; }
             if (closing.IsCancellationRequested) return;
             LastText = text;
             bool pasted = await Paste.InsertAsync(target, text, restore: !Settings.KeepOnClipboard);
+            latencyWatch.Stop();
             if (pasted)
             {
                 if (Settings.AutoEnter(action) && ChatApps.Contains(Native.ProcessName(target.Window) ?? ""))
@@ -506,15 +693,39 @@ internal sealed class VoiceTray : ApplicationContext
             }
             else
             {
+                RecordDiagnosticError("paste_failed");
                 try { Clipboard.SetText(text); overlay.Show(PillState.Pending); }
                 catch (System.Runtime.InteropServices.ExternalException) { overlay.Show(PillState.Error, Get("CopyInstead")); }
             }
             if (usedCloud) _ = ReportAsync(() => cloud.RecordUsageAsync(closing.Token));
-            if (Settings.ShareStats) _ = ReportAsync(() => cloud.RecordStatsAsync(Settings.InstallId, usedCloud, closing.Token));
+            if (Settings.ShareStats)
+            {
+                EnsureFirstSeenDay();
+                bool isFirst = !Settings.FirstDictationSent;
+                if (isFirst) { Settings.FirstDictationSent = true; Save(); }
+                string? bucket = Settings.LatencyBucket(latencyWatch.Elapsed.TotalMilliseconds);
+                _ = ReportAsync(() => cloud.RecordStatsAsync(
+                    Settings.InstallId,
+                    usedCloud,
+                    Settings.NormalizedChannel,
+                    dictationCount: 1,
+                    firstDictation: isFirst ? true : null,
+                    latencyBucket: bucket,
+                    cancellation: closing.Token));
+            }
         }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
         catch (ServiceError failure)
         {
+            string errCode = (int)failure.Status switch
+            {
+                402 => "http_402",
+                403 => "http_403",
+                429 => "quota_exceeded",
+                >= 500 => "http_5xx",
+                _ => "network"
+            };
+            RecordDiagnosticError(errCode);
             overlay.Show(PillState.Error, Get(failure.Status switch
             {
                 HttpStatusCode.TooManyRequests => "Quota",
@@ -524,10 +735,10 @@ internal sealed class VoiceTray : ApplicationContext
                 _ => "DictationFailed"
             }));
         }
-        catch (VoiceError error) { overlay.Show(PillState.Error, Get(error.Message)); }
-        catch (NAudio.MmException) { overlay.Show(PillState.Error, Get("MicFailed")); }
-        catch (HttpRequestException) { overlay.Show(PillState.Error, Get("error.connectionLost")); }
-        catch (Exception) { overlay.Show(PillState.Error, Get("DictationFailed")); }
+        catch (VoiceError error) { RecordDiagnosticError(error.Message); overlay.Show(PillState.Error, Get(error.Message)); }
+        catch (NAudio.MmException) { RecordDiagnosticError("mic_denied"); overlay.Show(PillState.Error, Get("MicFailed")); }
+        catch (HttpRequestException) { RecordDiagnosticError("network"); overlay.Show(PillState.Error, Get("error.connectionLost")); }
+        catch (Exception) { RecordDiagnosticError("unknown"); overlay.Show(PillState.Error, Get("DictationFailed")); }
         finally
         {
             if (microphone == current) microphone = null;
@@ -584,6 +795,7 @@ internal sealed class VoiceTray : ApplicationContext
             string result = await CheckUpdatesAsync();
             if (result == Get("UpToDate") || result == Get("NetworkFailed")) tray.ShowBalloonTip(4000, "Sunday Voice", result, ToolTipIcon.Info);
         });
+        menu.Items.Add(Get("menu.feedback"), null, (_, _) => OpenFeedback());
         if (SignedIn) menu.Items.Add(Get("menu.signOut"), null, async (_, _) => await SignOutAsync());
         else menu.Items.Add(Get("menu.upgradePro"), null, async (_, _) => await UpgradeAsync());
         menu.Items.Add(Format("menu.quit", "Sunday Voice"), null, (_, _) => ExitThread());
@@ -629,6 +841,8 @@ internal sealed class VoiceTray : ApplicationContext
     {
         if (disposing)
         {
+            hangWatchdog.Dispose();
+            retentionTimer.Dispose();
             duration.Dispose();
             Hooks?.Dispose();
             tray.ContextMenuStrip?.Dispose();
@@ -636,6 +850,7 @@ internal sealed class VoiceTray : ApplicationContext
             tray.Dispose();
             settingsWindow?.Dispose();
             onboarding?.Dispose();
+            feedbackDialog?.Dispose();
             overlay.Dispose();
             invoker.Dispose();
             // The process exits after the message loop. A native decode may still be returning after cancellation.

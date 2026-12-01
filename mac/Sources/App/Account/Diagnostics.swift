@@ -24,13 +24,21 @@ final class Diagnostics: ObservableObject {
     static func uploadsDeliveredText(localDictation: Bool) -> Bool { !localDictation }
     var metadata: [String: Any] { ["app_version": AppVersion.header, "os_version": ProcessInfo.processInfo.operatingSystemVersionString] }
 
-    func begin() {
-        guard auth.isSignedIn, let user = auth.user, owner != user.id else { return }
-        reset(); owner = user.id
+    /// Content-free sanitized log snapshot for explicit user-consented feedback attachment (works even signed out).
+    var sanitizedLogsSnapshot: String {
+        lines.joined(separator: "\n")
+    }
+
+    func beginLocalBreadcrumbs() {
+        guard directory == nil else { return }
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SundayVoice/Diagnostics/\(user.id)", isDirectory: true)
+            .appendingPathComponent("SundayVoice/Diagnostics/anonymous", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         directory = root
+        loadBreadcrumbs(from: root)
+    }
+
+    private func loadBreadcrumbs(from root: URL) {
         if let data = try? Data(contentsOf: root.appendingPathComponent("breadcrumbs.jsonl")), data.count <= 128_000,
            let text = String(data: data, encoding: .utf8) {
             lines = text.split(separator: "\n").map(String.init).filter { line in
@@ -38,6 +46,16 @@ final class Diagnostics: ObservableObject {
                 return at > Date().timeIntervalSince1970 - 7 * 86400
             }.suffix(150).map { $0 }
         }
+    }
+
+    func begin() {
+        guard auth.isSignedIn, let user = auth.user, owner != user.id else { return }
+        reset(); owner = user.id
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SundayVoice/Diagnostics/\(user.id)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        directory = root
+        loadBreadcrumbs(from: root)
         settings = settingSnapshot()
         observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.changedSettings() }
@@ -58,7 +76,6 @@ final class Diagnostics: ObservableObject {
         settings = next
     }
     func event(_ event: DiagnosticEvent, extra: [String: Any] = [:]) {
-        guard auth.isSignedIn, owner == auth.user?.id else { return }
         var meta = metadata.merging(extra) { _, new in new }
         if let value = event.durationMS { meta["duration_ms"] = value }
         if let value = event.latencyMS { meta["latency_ms"] = value }
@@ -68,7 +85,9 @@ final class Diagnostics: ObservableObject {
             body["turn_id"] = id
             if !ids.contains(id) { ids.append(id); ids = Array(ids.suffix(20)) }
         }
+        if directory == nil { beginLocalBreadcrumbs() }
         breadcrumb(body)
+        guard auth.isSignedIn, owner == auth.user?.id else { return }
         // Offline local dictation promises no network for a dictation: keep its events on this Mac.
         guard Self.uploadsEvent(event.name, localDictation: Prefs.localDictationEnabled) else { return }
         let owner = self.owner
@@ -158,23 +177,110 @@ enum CrashSummary {
 
 struct BugReportView: View {
     @ObservedObject var diagnostics: Diagnostics
+    var localMode: Bool = true
+    @State private var category: FeedbackClient.Category = .bug
     @State private var description = ""
+    @State private var email = ""
+    @State private var attachLogs = false
     @State private var sending = false
     @State private var sent = false
-    @State private var failure = false
-    @State private var id = UUID().uuidString
-    private var ko: Bool { UILanguage.isKorean }
+    @State private var failure: String? = nil
+    @State private var id = UUID().uuidString.lowercased()
+    @Environment(\.colorScheme) private var scheme
+
+    private var canSend: Bool {
+        let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !sending && !sent && trimmed.count >= 3 && trimmed.count <= 5_000
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(ko ? "문제 신고" : "Report a bug").font(Theme.display(25))
-            Text(ko ? "어떤 작업 중에 문제가 생겼는지 알려 주세요. 앱·macOS 버전, 최근 진단 로그와 받아쓰기 번호가 함께 전송돼요. 로그에는 음성이나 글 본문이 들어가지 않습니다." : "Tell us what happened. App/macOS version, recent diagnostic logs and dictation IDs are attached automatically. Logs do not contain audio or text content.").font(Theme.text(14))
-            TextEditor(text: $description).frame(minHeight: 180).border(.secondary.opacity(0.3)).disabled(sending || sent)
-            if sent { Text(ko ? "신고를 보냈어요. 확인 후 필요한 경우 연락드릴게요." : "Report received. We may contact you if we need more details.").foregroundStyle(.green) }
-            if failure { Text(ko ? "전송하지 못했어요. 연결을 확인하고 다시 눌러 주세요." : "Could not send. Check your connection and try again.").foregroundStyle(.red) }
-            Button(sending ? (ko ? "보내는 중…" : "Sending…") : (ko ? "신고 보내기" : "Send report")) {
-                sending = true; failure = false
-                Task { do { try await diagnostics.submit(id: id, description: description); sent = true } catch { failure = true }; sending = false }
-            }.buttonStyle(PrimaryButton()).disabled(sending || sent || description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || description.count > 10_000)
-        }.padding(28).frame(width: 540, height: 480)
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: L("feedback.title")).font(Theme.display(24))
+            Text(verbatim: L("feedback.subtitle"))
+                .font(Theme.text(13)).foregroundStyle(Theme.muted(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+
+            Picker("", selection: $category) {
+                Text(verbatim: L("feedback.category.bug")).tag(FeedbackClient.Category.bug)
+                Text(verbatim: L("feedback.category.feedback")).tag(FeedbackClient.Category.feedback)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(sending || sent)
+
+            TextEditor(text: $description)
+                .font(Theme.text(13.5))
+                .frame(minHeight: 140)
+                .border(.secondary.opacity(0.3))
+                .disabled(sending || sent)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: L("feedback.emailLabel")).font(Theme.text(12, medium: true)).foregroundStyle(Theme.muted(scheme))
+                TextField(L("feedback.emailPlaceholder"), text: $email)
+                    .textFieldStyle(.roundedBorder)
+                    .font(Theme.text(13))
+                    .disabled(sending || sent)
+            }
+
+            Toggle(isOn: $attachLogs) {
+                Text(verbatim: L("feedback.attachLogs"))
+                    .font(Theme.text(12)).foregroundStyle(Theme.muted(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .toggleStyle(.checkbox)
+            .disabled(sending || sent)
+
+            if sent {
+                Label {
+                    Text(verbatim: L("feedback.sent")).font(Theme.text(13, medium: true))
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill")
+                }
+                .foregroundStyle(Theme.approval)
+            }
+            if let failure {
+                Text(verbatim: failure).font(Theme.text(12.5)).foregroundStyle(.red)
+            }
+
+            HStack {
+                Spacer()
+                Button(sending ? L("feedback.sending") : L("feedback.send")) {
+                    sending = true; failure = nil
+                    let currentEmail = email
+                    let currentLogs = attachLogs ? diagnostics.sanitizedLogsSnapshot : nil
+                    let includeLogs = attachLogs
+                    Task {
+                        do {
+                            let token = try? await diagnostics.auth.accessToken()
+                            try await FeedbackClient.shared.submit(
+                                id: id,
+                                category: category,
+                                message: description,
+                                contactEmail: currentEmail.isEmpty ? nil : currentEmail,
+                                attachLogs: includeLogs,
+                                logs: currentLogs,
+                                localMode: localMode,
+                                bearerToken: token
+                            )
+                            sent = true
+                        } catch FeedbackError.invalidEmail {
+                            failure = L("feedback.invalidEmail")
+                        } catch {
+                            failure = L("feedback.failed")
+                        }
+                        sending = false
+                    }
+                }
+                .buttonStyle(PrimaryButton())
+                .disabled(!canSend)
+            }
+        }
+        .padding(28)
+        .frame(width: 560, height: 510)
+        .onAppear {
+            if email.isEmpty, let userEmail = diagnostics.auth.user?.email {
+                email = userEmail
+            }
+        }
     }
 }

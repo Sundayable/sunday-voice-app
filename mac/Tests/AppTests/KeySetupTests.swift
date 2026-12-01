@@ -444,36 +444,58 @@ final class KeySetupTests: XCTestCase {
         XCTAssertEqual(L("mode.status.freeLocalUpgrade"), "무료 로컬 모드로 쓰는 중 · Pro로 업그레이드")
     }
 
-    func testAnonymousStatsDefaultOffMakesZeroNetworkCallsInLocalMode() async {
+    func testAnonymousStatsDefaultOnAndOptOutStopsAllNetworkCalls() async {
         let savedEnabled = UserDefaults.standard.object(forKey: "anonymousStatsEnabled")
+        let savedNotice = UserDefaults.standard.object(forKey: "diagNoticeShown")
+        let savedChoice = UserDefaults.standard.object(forKey: "diagUserChoice")
         defer {
             if let savedEnabled { UserDefaults.standard.set(savedEnabled, forKey: "anonymousStatsEnabled") }
             else { UserDefaults.standard.removeObject(forKey: "anonymousStatsEnabled") }
+            if let savedNotice { UserDefaults.standard.set(savedNotice, forKey: "diagNoticeShown") }
+            else { UserDefaults.standard.removeObject(forKey: "diagNoticeShown") }
+            if let savedChoice { UserDefaults.standard.set(savedChoice, forKey: "diagUserChoice") }
+            else { UserDefaults.standard.removeObject(forKey: "diagUserChoice") }
         }
         UserDefaults.standard.removeObject(forKey: "anonymousStatsEnabled")
-        XCTAssertFalse(Prefs.anonymousStatsEnabled, "anonymous usage stats MUST default OFF")
+        UserDefaults.standard.removeObject(forKey: "diagNoticeShown")
+        UserDefaults.standard.removeObject(forKey: "diagUserChoice")
+        XCTAssertTrue(Prefs.anonymousStatsEnabled, "anonymous diagnostics default ON for new installs")
+        XCTAssertTrue(AnonymousStats.applyDefaultOnMigrationIfNeeded(), "first run should show one-time non-blocking notice")
+        XCTAssertFalse(AnonymousStats.applyDefaultOnMigrationIfNeeded(), "notice must only show once")
+
+        // Turning off stops all network calls immediately and is preserved across launches.
+        Prefs.setAnonymousStatsEnabledByUser(false)
+        XCTAssertFalse(Prefs.anonymousStatsEnabled)
 
         let stats = AnonymousStats()
         var requests: [URLRequest] = []
         stats.sendRequest = { req in requests.append(req) }
 
-        stats.recordDictation(localMode: true)
+        stats.recordDictation(localMode: true, latencyMS: 420)
         stats.recordError("no_speech", localMode: true)
         stats.recordOnboardingStep(.keys, localMode: true)
+        stats.recordRetentionIfNeeded(localMode: true)
         await settle()
-        XCTAssertTrue(requests.isEmpty, "zero network calls allowed when anonymous stats are OFF in local mode")
+        XCTAssertTrue(requests.isEmpty, "zero network calls allowed once user opts out of anonymous diagnostics")
     }
 
     func testAnonymousStatsOptInSendsOnlyAllowlistedFieldsAndResettableID() async throws {
         let savedEnabled = UserDefaults.standard.object(forKey: "anonymousStatsEnabled")
         let savedID = UserDefaults.standard.object(forKey: "anonymousStatsInstallID")
+        let savedFirstDict = UserDefaults.standard.object(forKey: "anonymousStatsFirstDictationSent")
+        let savedFirstSeen = UserDefaults.standard.object(forKey: "anonymousStatsFirstSeenDay")
         defer {
             if let savedEnabled { UserDefaults.standard.set(savedEnabled, forKey: "anonymousStatsEnabled") }
             else { UserDefaults.standard.removeObject(forKey: "anonymousStatsEnabled") }
             if let savedID { UserDefaults.standard.set(savedID, forKey: "anonymousStatsInstallID") }
             else { UserDefaults.standard.removeObject(forKey: "anonymousStatsInstallID") }
+            if let savedFirstDict { UserDefaults.standard.set(savedFirstDict, forKey: "anonymousStatsFirstDictationSent") }
+            else { UserDefaults.standard.removeObject(forKey: "anonymousStatsFirstDictationSent") }
+            if let savedFirstSeen { UserDefaults.standard.set(savedFirstSeen, forKey: "anonymousStatsFirstSeenDay") }
+            else { UserDefaults.standard.removeObject(forKey: "anonymousStatsFirstSeenDay") }
         }
         Prefs.anonymousStatsEnabled = true
+        Prefs.anonymousStatsFirstDictationSent = false
         let id1 = Prefs.anonymousStatsInstallID
         let id2 = Prefs.resetAnonymousStatsInstallID()
         XCTAssertNotEqual(id1, id2, "install ID must be resettable to a new random UUID")
@@ -488,19 +510,26 @@ final class KeySetupTests: XCTestCase {
             }
         }
 
-        stats.recordDictation(localMode: true)
+        stats.recordDictation(localMode: true, latencyMS: 750)
         stats.recordError("arbitrary user transcript text should never leak", localMode: true)
         stats.recordOnboardingStep(.done, localMode: false)
         await settle()
 
         XCTAssertEqual(bodies.count, 3)
-        let allowedKeys: Set<String> = ["install_id", "day", "app_version", "mode", "dictation_count", "error_code", "onboarding_step"]
+        let allowedKeys: Set<String> = [
+            "install_id", "day", "app_version", "platform", "os_version", "channel",
+            "mode", "dictation_count", "error_code", "onboarding_step",
+            "first_launch", "first_dictation", "latency_bucket", "retention_ping",
+        ]
         for b in bodies {
             XCTAssertTrue(Set(b.keys).isSubset(of: allowedKeys), "disallowed key in stats payload: \(b.keys)")
             XCTAssertEqual(b["install_id"] as? String, id2)
+            XCTAssertEqual(b["platform"] as? String, "macos")
         }
         XCTAssertEqual(bodies[0]["mode"] as? String, "local")
         XCTAssertEqual(bodies[0]["dictation_count"] as? Int, 1)
+        XCTAssertEqual(bodies[0]["first_dictation"] as? Bool, true)
+        XCTAssertEqual(bodies[0]["latency_bucket"] as? String, "500ms_1s")
         XCTAssertEqual(bodies[1]["error_code"] as? String, "unknown", "raw text must collapse to coarse allowlist")
         XCTAssertEqual(bodies[2]["mode"] as? String, "pro")
         XCTAssertEqual(bodies[2]["onboarding_step"] as? String, "done")

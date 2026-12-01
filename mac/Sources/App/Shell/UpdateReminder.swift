@@ -99,15 +99,21 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
     /// Posts the notification; replaced in tests.
     var notify: (String) -> Void = UpdateReminder.postNotification
 
+    static let stableFeedURL = "https://voice.sundayable.com/appcast.xml"
+    static let betaFeedURL = "https://voice.sundayable.com/appcast-beta.xml"
+
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 
-    #if DEBUG
     nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
+        #if DEBUG
         if let env = ProcessInfo.processInfo.environment["SV_TEST_APPCAST_URL"], !env.isEmpty { return env }
         if let pref = UserDefaults.standard.string(forKey: "SVTestAppcastURL"), !pref.isEmpty { return pref }
+        #endif
+        if UserDefaults.standard.string(forKey: "updateChannel") == "beta" {
+            return Self.betaFeedURL
+        }
         return nil
     }
-    #endif
 
     // MARK: post-update "What's new" detection
 

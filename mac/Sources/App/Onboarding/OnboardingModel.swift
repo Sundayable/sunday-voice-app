@@ -177,10 +177,12 @@ final class OnboardingModel: ObservableObject {
         if let bytes = diskSpaceProvider(), bytes < Self.minimumModelDiskSpaceBytes {
             let gb = String(format: "%.1f", max(0, Double(bytes) / 1_000_000_000))
             localModelError = L("ob.localModel.lowDisk", gb)
+            if !isPreview { AnonymousStats.shared.recordError("model_download_failed", localMode: true) }
             return
         }
         guard let meetings else {
             localModelError = L("ob.localModel.failed")
+            if !isPreview { AnonymousStats.shared.recordError("model_download_failed", localMode: true) }
             return
         }
         localModelDownloading = true
@@ -190,6 +192,7 @@ final class OnboardingModel: ObservableObject {
             syncLocalModelState()
             if !localModelReady {
                 localModelError = L("ob.localModel.failed")
+                if !isPreview { AnonymousStats.shared.recordError("model_download_failed", localMode: true) }
             } else {
                 localModelError = nil
                 Task { await engine.localTranscriber?.prewarm() }
@@ -476,6 +479,9 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func enter(_ s: OnboardingStep) {
+        if !isPreview {
+            AnonymousStats.shared.recordOnboardingStep(s, localMode: effectiveLocalDictation, deduplicateInSession: true)
+        }
         switch s {
         case .proUpgrade: Task {
             await loadBilling()

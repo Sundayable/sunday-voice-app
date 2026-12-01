@@ -1,14 +1,39 @@
+import AppKit
 import Foundation
+import MetricKit
 import DictationEngine
 
 extension Prefs {
-    /// Opt-in anonymous usage stats. STRICTLY OFF by default: in Free Local Mode nothing leaves the Mac unless enabled.
+    /// Anonymous diagnostics toggle. Default ON for new installs and updates (with one-time non-blocking notice);
+    /// users can turn it off anytime in Settings → General. Never sends audio, transcripts, typed text,
+    /// contacts, emails, or window contents.
     static var anonymousStatsEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: "anonymousStatsEnabled") }
+        get {
+            if let value = UserDefaults.standard.object(forKey: "anonymousStatsEnabled") as? Bool {
+                return value
+            }
+            return true
+        }
         set { UserDefaults.standard.set(newValue, forKey: "anonymousStatsEnabled") }
     }
 
-    /// Random, resettable install ID used only if the user opts in to anonymous stats. Never hardware-derived.
+    static var anonymousDiagnosticsNoticeShown: Bool {
+        get { UserDefaults.standard.bool(forKey: "diagNoticeShown") }
+        set { UserDefaults.standard.set(newValue, forKey: "diagNoticeShown") }
+    }
+
+    static var anonymousDiagnosticsExplicitChoice: Bool {
+        get { UserDefaults.standard.bool(forKey: "diagUserChoice") }
+        set { UserDefaults.standard.set(newValue, forKey: "diagUserChoice") }
+    }
+
+    static func setAnonymousStatsEnabledByUser(_ enabled: Bool) {
+        anonymousDiagnosticsExplicitChoice = true
+        anonymousDiagnosticsNoticeShown = true
+        anonymousStatsEnabled = enabled
+    }
+
+    /// Random, resettable install ID used for anonymous diagnostics. Never hardware-derived.
     static var anonymousStatsInstallID: String {
         if let existing = UserDefaults.standard.string(forKey: "anonymousStatsInstallID"), UUID(uuidString: existing) != nil {
             return existing
@@ -25,10 +50,42 @@ extension Prefs {
         return fresh
     }
 
-    /// Tracks whether this install already sent its one-time opt-in `first_launch` ping.
+    /// Tracks whether this install already sent its one-time `first_launch` ping.
     static var anonymousStatsFirstLaunchSent: Bool {
         get { UserDefaults.standard.bool(forKey: "anonymousStatsFirstLaunchSent") }
         set { UserDefaults.standard.set(newValue, forKey: "anonymousStatsFirstLaunchSent") }
+    }
+
+    /// Tracks whether this install already sent its one-time `first_dictation` milestone.
+    static var anonymousStatsFirstDictationSent: Bool {
+        get { UserDefaults.standard.bool(forKey: "anonymousStatsFirstDictationSent") }
+        set { UserDefaults.standard.set(newValue, forKey: "anonymousStatsFirstDictationSent") }
+    }
+
+    /// First UTC day this install ran with diagnostics enabled (for D1/D7 retention pings).
+    static var anonymousStatsFirstSeenDay: String? {
+        get { UserDefaults.standard.string(forKey: "anonymousStatsFirstSeenDay") }
+        set { UserDefaults.standard.set(newValue, forKey: "anonymousStatsFirstSeenDay") }
+    }
+
+    static var anonymousStatsD1Sent: Bool {
+        get { UserDefaults.standard.bool(forKey: "anonymousStatsD1Sent") }
+        set { UserDefaults.standard.set(newValue, forKey: "anonymousStatsD1Sent") }
+    }
+
+    static var anonymousStatsD7Sent: Bool {
+        get { UserDefaults.standard.bool(forKey: "anonymousStatsD7Sent") }
+        set { UserDefaults.standard.set(newValue, forKey: "anonymousStatsD7Sent") }
+    }
+
+    /// Release update channel: `"stable"` (default) or `"beta"` (opt-in early fixes).
+    static var updateChannel: String {
+        get {
+            UserDefaults.standard.string(forKey: "updateChannel") == "beta" ? "beta" : "stable"
+        }
+        set {
+            UserDefaults.standard.set(newValue == "beta" ? "beta" : "stable", forKey: "updateChannel")
+        }
     }
 
     /// Tracks whether the user explicitly subscribed to product updates from this Mac (UI convenience only).
@@ -38,29 +95,54 @@ extension Prefs {
     }
 }
 
-/// Strictly allowlisted aggregate payload. Audio, text, app names, window titles, screen terms,
-/// emails, user IDs, and IP addresses cannot be represented in this type.
+/// Strictly allowlisted aggregate payload. Audio, transcripts, typed text, contacts, emails,
+/// window contents, app names, screen terms, user IDs, and IP addresses cannot be represented here.
 struct AnonymousStatsPayload: Codable, Equatable {
     let install_id: String
     let day: String
     let app_version: String
+    let platform: String
+    let os_version: String
+    let channel: String
     let mode: String
     let dictation_count: Int?
     let error_code: String?
     let onboarding_step: String?
     let first_launch: Bool?
+    let first_dictation: Bool?
+    let latency_bucket: String?
+    let retention_ping: String?
 
-    init(install_id: String, day: String, app_version: String, mode: String,
-         dictation_count: Int? = nil, error_code: String? = nil,
-         onboarding_step: String? = nil, first_launch: Bool? = nil) {
+    init(
+        install_id: String,
+        day: String,
+        app_version: String,
+        platform: String = "macos",
+        os_version: String = AnonymousStats.coarseOSVersion(),
+        channel: String = "stable",
+        mode: String,
+        dictation_count: Int? = nil,
+        error_code: String? = nil,
+        onboarding_step: String? = nil,
+        first_launch: Bool? = nil,
+        first_dictation: Bool? = nil,
+        latency_bucket: String? = nil,
+        retention_ping: String? = nil
+    ) {
         self.install_id = install_id
         self.day = day
         self.app_version = app_version
+        self.platform = platform
+        self.os_version = os_version
+        self.channel = channel
         self.mode = mode
         self.dictation_count = dictation_count
         self.error_code = error_code
         self.onboarding_step = onboarding_step
         self.first_launch = first_launch
+        self.first_dictation = first_dictation
+        self.latency_bucket = latency_bucket
+        self.retention_ping = retention_ping
     }
 }
 
@@ -71,13 +153,24 @@ final class AnonymousStats {
     var baseURL: () -> URL? = { AppIdentity.apiBaseURL ?? URL(string: "https://voice.sundayable.com") }
     var isEnabled: () -> Bool = { Prefs.anonymousStatsEnabled }
     var installID: () -> String = { Prefs.anonymousStatsInstallID }
+    var updateChannel: () -> String = { Prefs.updateChannel }
     var hasSentFirstLaunch: () -> Bool = { Prefs.anonymousStatsFirstLaunchSent }
     var markFirstLaunchSent: () -> Void = { Prefs.anonymousStatsFirstLaunchSent = true }
+    var hasSentFirstDictation: () -> Bool = { Prefs.anonymousStatsFirstDictationSent }
+    var markFirstDictationSent: () -> Void = { Prefs.anonymousStatsFirstDictationSent = true }
+    var firstSeenDay: () -> String? = { Prefs.anonymousStatsFirstSeenDay }
+    var setFirstSeenDay: (String) -> Void = { Prefs.anonymousStatsFirstSeenDay = $0 }
+    var hasSentD1: () -> Bool = { Prefs.anonymousStatsD1Sent }
+    var markD1Sent: () -> Void = { Prefs.anonymousStatsD1Sent = true }
+    var hasSentD7: () -> Bool = { Prefs.anonymousStatsD7Sent }
+    var markD7Sent: () -> Void = { Prefs.anonymousStatsD7Sent = true }
     var now: () -> Date = { Date() }
     var sendRequest: (URLRequest) async throws -> Void = { request in
         let session = URLSession(configuration: .ephemeral)
         _ = try await session.data(for: request)
     }
+
+    private var recordedStepsThisSession: Set<String> = []
 
     private static let utcDayFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -92,19 +185,66 @@ final class AnonymousStats {
         utcDayFormatter.string(from: date)
     }
 
-    /// Maps internal error codes onto a tiny fixed allowlist so raw messages can never leak.
-    static func coarseErrorCode(_ raw: String?) -> String {
+    /// Coarse macOS version (`macOS 15.4`) — never includes build string, hostname, or device model.
+    nonisolated static func coarseOSVersion(_ v: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
+        "macOS \(v.majorVersion).\(v.minorVersion)"
+    }
+
+    nonisolated static func appVersionString() -> String {
+        let short = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? ""
+        return build.isEmpty ? short : "\(short) (\(build))"
+    }
+
+    /// Enables default-ON diagnostics once on new installs and upgrades (unless the user already made an explicit choice).
+    /// Returns true once when a one-time non-blocking notice should be displayed.
+    @discardableResult
+    static func applyDefaultOnMigrationIfNeeded() -> Bool {
+        guard !Prefs.anonymousDiagnosticsNoticeShown else { return false }
+        if !Prefs.anonymousDiagnosticsExplicitChoice {
+            Prefs.anonymousStatsEnabled = true
+        }
+        Prefs.anonymousDiagnosticsNoticeShown = true
+        return Prefs.anonymousStatsEnabled
+    }
+
+    /// Maps release-to-delivery latency (ms) onto coarse privacy-safe buckets.
+    nonisolated static func latencyBucket(ms: Double?) -> String? {
+        guard let ms, ms.isFinite, ms >= 0 else { return nil }
+        if ms < 500 { return "lt_500ms" }
+        if ms < 1_000 { return "500ms_1s" }
+        if ms < 2_000 { return "1s_2s" }
+        if ms < 5_000 { return "2s_5s" }
+        if ms < 10_000 { return "5s_10s" }
+        return "gt_10s"
+    }
+
+    /// Maps internal error codes onto a strict fixed allowlist so raw messages or text can never leak.
+    nonisolated static func coarseErrorCode(_ raw: String?) -> String {
         guard let code = raw?.lowercased(), !code.isEmpty else { return "unknown" }
+        if code.contains("model_download") || code.contains("low_disk") { return "model_download_failed" }
+        if code.contains("local_model") { return "local_model_missing" }
+        if code.contains("402") || code.contains("payment_required") { return "http_402" }
+        if code.contains("403") || code.contains("forbidden") || code.contains("not_invited") { return "http_403" }
+        if code.contains("500") || code.contains("502") || code.contains("503") || code.contains("504") || code.contains("5xx") || code.contains("server_error") {
+            return "http_5xx"
+        }
+        if code.contains("crash") { return "crash" }
+        if code.contains("hang") { return "hang" }
         if code.contains("no_speech") { return "no_speech" }
         if code.contains("too_short") { return "too_short" }
         if code.contains("microphone") || code.contains("mic") { return "mic_denied" }
-        if code.contains("accessibility") { return "ax_missing" }
+        if code.contains("accessibility") || code == "ax_missing" { return "ax_missing" }
         if code.contains("input_monitoring") { return "input_monitoring_missing" }
+        if code.contains("permission") { return "permission_denied" }
         if code.contains("subscription") { return "subscription_required" }
-        if code.contains("local_model") { return "local_model_missing" }
         if code.contains("quota") { return "quota_exceeded" }
+        if code.contains("local_empty") { return "local_empty_transcript" }
+        if code.contains("interrupted") { return "interrupted_saved" }
+        if code.contains("paste") { return "paste_failed" }
         if code.contains("secure_field") { return "secure_field" }
         if code.contains("audio_saved") { return "audio_saved" }
+        if code.contains("update_check") { return "update_check_failed" }
         if code.contains("network") || code.contains("timeout") || code.contains("connection") { return "network" }
         if code.contains("client_error") { return "client_error" }
         return "unknown"
@@ -125,38 +265,133 @@ final class AnonymousStats {
         }
     }
 
-    func recordDictation(localMode: Bool) {
-        send(localMode: localMode, dictationCount: 1, errorCode: nil, onboardingStep: nil, firstLaunch: nil)
+    func recordDictation(localMode: Bool, latencyMS: Double? = nil) {
+        guard isEnabled() else { return }
+        ensureFirstSeenDay()
+        let isFirst = !hasSentFirstDictation()
+        if isFirst { markFirstDictationSent() }
+        send(
+            localMode: localMode,
+            dictationCount: 1,
+            errorCode: nil,
+            onboardingStep: nil,
+            firstLaunch: nil,
+            firstDictation: isFirst ? true : nil,
+            latencyBucket: Self.latencyBucket(ms: latencyMS),
+            retentionPing: nil
+        )
     }
 
     func recordError(_ rawCode: String?, localMode: Bool) {
-        send(localMode: localMode, dictationCount: nil, errorCode: Self.coarseErrorCode(rawCode), onboardingStep: nil, firstLaunch: nil)
+        guard isEnabled() else { return }
+        ensureFirstSeenDay()
+        send(
+            localMode: localMode,
+            dictationCount: nil,
+            errorCode: Self.coarseErrorCode(rawCode),
+            onboardingStep: nil,
+            firstLaunch: nil,
+            firstDictation: nil,
+            latencyBucket: nil,
+            retentionPing: nil
+        )
     }
 
-    func recordOnboardingStep(_ step: OnboardingStep, localMode: Bool) {
-        send(localMode: localMode, dictationCount: nil, errorCode: nil, onboardingStep: Self.stepName(step), firstLaunch: nil)
+    func recordOnboardingStep(_ step: OnboardingStep, localMode: Bool, deduplicateInSession: Bool = false) {
+        guard isEnabled() else { return }
+        let name = Self.stepName(step)
+        if deduplicateInSession {
+            guard !recordedStepsThisSession.contains(name) else { return }
+            recordedStepsThisSession.insert(name)
+        }
+        ensureFirstSeenDay()
+        send(
+            localMode: localMode,
+            dictationCount: nil,
+            errorCode: nil,
+            onboardingStep: name,
+            firstLaunch: nil,
+            firstDictation: nil,
+            latencyBucket: nil,
+            retentionPing: nil
+        )
     }
 
-    /// Sends a single opt-in `first_launch` ping per install when anonymous stats are enabled.
+    /// Sends a single `first_launch` ping per install when anonymous diagnostics are enabled.
     /// Zero network traffic when `isEnabled()` is false.
     func recordFirstLaunchIfNeeded(localMode: Bool) {
-        guard isEnabled(), !hasSentFirstLaunch() else { return }
+        guard isEnabled() else { return }
+        ensureFirstSeenDay()
+        guard !hasSentFirstLaunch() else { return }
         markFirstLaunchSent()
-        send(localMode: localMode, dictationCount: nil, errorCode: nil, onboardingStep: nil, firstLaunch: true)
+        send(
+            localMode: localMode,
+            dictationCount: nil,
+            errorCode: nil,
+            onboardingStep: nil,
+            firstLaunch: true,
+            firstDictation: nil,
+            latencyBucket: nil,
+            retentionPing: nil
+        )
     }
 
-    private func send(localMode: Bool, dictationCount: Int?, errorCode: String?, onboardingStep: String?, firstLaunch: Bool?) {
-        // Hard privacy gate: when OFF, zero network traffic ever leaves this Mac.
+    /// Emits coarse D1 and D7 retention pings based on UTC days elapsed since `firstSeenDay`.
+    func recordRetentionIfNeeded(localMode: Bool) {
+        guard isEnabled() else { return }
+        let todayStr = Self.utcDay(now())
+        guard let firstStr = firstSeenDay(),
+              let firstDate = Self.utcDayFormatter.date(from: firstStr),
+              let todayDate = Self.utcDayFormatter.date(from: todayStr) else {
+            setFirstSeenDay(todayStr)
+            return
+        }
+        let elapsedDays = Int(todayDate.timeIntervalSince(firstDate) / 86_400)
+        if elapsedDays >= 1, !hasSentD1() {
+            markD1Sent()
+            send(localMode: localMode, dictationCount: nil, errorCode: nil, onboardingStep: nil,
+                 firstLaunch: nil, firstDictation: nil, latencyBucket: nil, retentionPing: "d1")
+        }
+        if elapsedDays >= 7, !hasSentD7() {
+            markD7Sent()
+            send(localMode: localMode, dictationCount: nil, errorCode: nil, onboardingStep: nil,
+                 firstLaunch: nil, firstDictation: nil, latencyBucket: nil, retentionPing: "d7")
+        }
+    }
+
+    private func ensureFirstSeenDay() {
+        if firstSeenDay() == nil {
+            setFirstSeenDay(Self.utcDay(now()))
+        }
+    }
+
+    private func send(
+        localMode: Bool,
+        dictationCount: Int?,
+        errorCode: String?,
+        onboardingStep: String?,
+        firstLaunch: Bool?,
+        firstDictation: Bool?,
+        latencyBucket: String?,
+        retentionPing: String?
+    ) {
+        // Hard privacy gate: when OFF, zero diagnostics network traffic ever leaves this Mac.
         guard isEnabled(), let base = baseURL() else { return }
         let payload = AnonymousStatsPayload(
             install_id: installID(),
             day: Self.utcDay(now()),
-            app_version: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.0.0",
+            app_version: Self.appVersionString(),
+            platform: "macos",
+            os_version: Self.coarseOSVersion(),
+            channel: updateChannel(),
             mode: localMode ? "local" : "pro",
             dictation_count: dictationCount,
             error_code: errorCode,
             onboarding_step: onboardingStep,
-            first_launch: firstLaunch
+            first_launch: firstLaunch,
+            first_dictation: firstDictation,
+            latency_bucket: latencyBucket,
+            retention_ping: retentionPing
         )
         guard let body = try? JSONEncoder().encode(payload) else { return }
         var req = URLRequest(url: base.appendingPathComponent("api/stats"))
@@ -166,6 +401,180 @@ final class AnonymousStats {
         req.httpBody = body
         let transport = sendRequest
         Task { try? await transport(req) }
+    }
+}
+
+/// Captures anonymous coarse crash/hang signals via MetricKit + local .ips timestamps + a lightweight main-thread watchdog.
+/// Respects `Prefs.anonymousStatsEnabled` strictly and never sends stack traces, paths, or user content.
+final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
+    static let shared = AnonymousHealthMonitor()
+
+    private var started = false
+    private var localModeProvider: @MainActor () -> Bool = { true }
+    private var watchdogTimer: DispatchSourceTimer?
+    private let watchdogQueue = DispatchQueue(label: "SundayVoice.hang-watchdog", qos: .utility)
+    private var isSystemSleeping = false
+    private var reportedHangThisSession = false
+    private var lastPongUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private var sleepObservers: [NSObjectProtocol] = []
+
+    @MainActor
+    func start(localModeProvider: @escaping @MainActor () -> Bool) {
+        guard !started else { return }
+        started = true
+        self.localModeProvider = localModeProvider
+        MXMetricManager.shared.add(self)
+        startWatchdog()
+        Task { await checkRecentCrashFiles() }
+    }
+
+    @MainActor
+    private func startWatchdog() {
+        let nc = NSWorkspace.shared.notificationCenter
+        sleepObservers.append(nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.watchdogQueue.async { self?.isSystemSleeping = true }
+        })
+        sleepObservers.append(nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.watchdogQueue.async {
+                self?.isSystemSleeping = false
+                self?.lastPongUptime = ProcessInfo.processInfo.systemUptime
+            }
+        })
+        let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isSystemSleeping else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if !self.reportedHangThisSession && (now - self.lastPongUptime) > 9.0 {
+                self.reportedHangThisSession = true
+                Task { @MainActor in
+                    AnonymousStats.shared.recordError("hang", localMode: self.localModeProvider())
+                }
+            }
+            Task { @MainActor in
+                let pong = ProcessInfo.processInfo.systemUptime
+                self.watchdogQueue.async { self.lastPongUptime = pong }
+            }
+        }
+        timer.resume()
+        watchdogTimer = timer
+    }
+
+    nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        var hasCrash = false
+        var hasHang = false
+        for payload in payloads {
+            if let crashes = payload.crashDiagnostics, !crashes.isEmpty { hasCrash = true }
+            if let hangs = payload.hangDiagnostics, !hangs.isEmpty { hasHang = true }
+        }
+        guard hasCrash || hasHang else { return }
+        Task { @MainActor in
+            let local = self.localModeProvider()
+            if hasCrash { AnonymousStats.shared.recordError("crash", localMode: local) }
+            if hasHang { AnonymousStats.shared.recordError("hang", localMode: local) }
+        }
+    }
+
+    @MainActor
+    private func checkRecentCrashFiles() async {
+        guard Prefs.anonymousStatsEnabled else { return }
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SundayVoice/Diagnostics/anonymous", isDirectory: true)
+        try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let marker = appSupport.appendingPathComponent("anon-crash-since")
+        guard let raw = try? String(contentsOf: marker, encoding: .utf8), let since = Double(raw) else {
+            try? String(Date().timeIntervalSince1970).write(to: marker, atomically: true, encoding: .utf8)
+            return
+        }
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/DiagnosticReports")
+        let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])) ?? []
+        var latest = since
+        var found = false
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        for file in files.filter({ $0.pathExtension == "ips" && $0.lastPathComponent.hasPrefix(AppIdentity.name) }).suffix(10) {
+            guard let attrs = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                  let date = attrs.contentModificationDate,
+                  date.timeIntervalSince1970 > since,
+                  date > Date().addingTimeInterval(-7 * 86_400),
+                  (attrs.fileSize ?? 0) < 2_000_000,
+                  let data = try? Data(contentsOf: file),
+                  CrashSummary.extract(data, bundleID: bundleID) != nil else { continue }
+            latest = max(latest, date.timeIntervalSince1970)
+            found = true
+        }
+        if found {
+            AnonymousStats.shared.recordError("crash", localMode: localModeProvider())
+        }
+        try? String(latest).write(to: marker, atomically: true, encoding: .utf8)
+    }
+}
+
+enum FeedbackError: Error, Equatable {
+    case emptyMessage
+    case invalidEmail
+    case networkFailed
+}
+
+/// In-app "Report a problem / Send feedback" client. Works in Free Local Mode (signed out) and Pro (signed in).
+/// Diagnostic logs are attached ONLY when the user explicitly opts in (`attachLogs == true`).
+@MainActor
+final class FeedbackClient {
+    static let shared = FeedbackClient()
+
+    enum Category: String {
+        case bug
+        case feedback
+    }
+
+    var baseURL: () -> URL? = { AppIdentity.apiBaseURL ?? URL(string: "https://voice.sundayable.com") }
+    var sendRequest: (URLRequest) async throws -> (Data, URLResponse) = { request in
+        try await URLSession(configuration: .ephemeral).data(for: request)
+    }
+
+    func submit(
+        id: String = UUID().uuidString.lowercased(),
+        category: Category,
+        message: String,
+        contactEmail: String?,
+        attachLogs: Bool,
+        logs: String?,
+        localMode: Bool,
+        bearerToken: String? = nil
+    ) async throws {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3, trimmed.count <= 5_000 else { throw FeedbackError.emptyMessage }
+        let cleanEmail = contactEmail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanEmail.isEmpty && !ProductUpdatesClient.isValidEmail(cleanEmail) {
+            throw FeedbackError.invalidEmail
+        }
+        guard let base = baseURL() else { throw FeedbackError.networkFailed }
+
+        var payload: [String: Any] = [
+            "id": id,
+            "category": category.rawValue,
+            "message": trimmed,
+            "attach_logs": attachLogs,
+            "platform": "macos",
+            "app_version": AnonymousStats.appVersionString(),
+            "os_version": AnonymousStats.coarseOSVersion(),
+            "channel": Prefs.updateChannel,
+            "mode": localMode ? "local" : "pro",
+        ]
+        if !cleanEmail.isEmpty { payload["contact_email"] = cleanEmail }
+        if attachLogs, let logs, !logs.isEmpty { payload["logs"] = String(logs.prefix(32_000)) }
+        if Prefs.anonymousStatsEnabled { payload["install_id"] = Prefs.anonymousStatsInstallID }
+
+        var req = URLRequest(url: base.appendingPathComponent("api/feedback"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let bearerToken, !bearerToken.isEmpty {
+            req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (_, response) = try await sendRequest(req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw FeedbackError.networkFailed }
     }
 }
 

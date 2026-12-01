@@ -79,6 +79,12 @@ internal sealed class Onboarding : Form
         return steps;
     }
 
+    private static string StepKey(Step s) => s switch
+    {
+        Step.Start => "start", Step.Pro => "pro_upgrade", Step.Mic => "mic", Step.Keys => "keys",
+        Step.Model => "local_model", Step.Try => "try_it", _ => "done"
+    };
+
     private static string StepLabel(Step s) => Get(s switch
     {
         Step.Start => "ob.step.signin", Step.Pro => "ob.step.pro", Step.Mic => "ob.step.mic", Step.Keys => "ob.step.keys",
@@ -140,6 +146,7 @@ internal sealed class Onboarding : Form
         modelBar = null;
         var steps = Steps();
         if (!steps.Contains(step)) step = steps.LastOrDefault(s => s < step);
+        voice.RecordOnboardingStep(StepKey(step));
         rail.Set(steps.Select(StepLabel).ToArray(), steps.IndexOf(step));
         var old = body.Controls.Cast<Control>().ToList();
         body.Controls.Clear();
@@ -281,6 +288,7 @@ internal sealed class Onboarding : Form
         {
             mic.Dispose();
             Ui.SetStatus(line, Get("MicFailed"), false);
+            voice.RecordDiagnosticError("mic_denied");
         }
     }
 

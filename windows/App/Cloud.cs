@@ -178,13 +178,83 @@ internal sealed class Cloud(HttpClient http)
         CheckStatus(response);
     }
 
-    internal async Task RecordStatsAsync(Guid id, bool cloud, CancellationToken cancellation) =>
-        _ = await PostAsync<JsonElement>("/api/stats", new
+    internal async Task RecordStatsAsync(
+        Guid id,
+        bool cloud,
+        string channel = "stable",
+        int? dictationCount = null,
+        string? errorCode = null,
+        string? onboardingStep = null,
+        bool? firstLaunch = null,
+        bool? firstDictation = null,
+        string? latencyBucket = null,
+        string? retentionPing = null,
+        CancellationToken cancellation = default)
+    {
+        var body = new Dictionary<string, object>
         {
-            install_id = id,
-            day = DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            app_version = Settings.VersionText, mode = cloud ? "pro" : "local", dictation_count = 1
-        }, cancellation);
+            ["install_id"] = id.ToString(),
+            ["day"] = DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["app_version"] = Settings.VersionText,
+            ["platform"] = "windows",
+            ["os_version"] = Settings.CoarseOsVersion(),
+            ["channel"] = channel == "beta" ? "beta" : "stable",
+            ["mode"] = cloud ? "pro" : "local",
+        };
+        if (dictationCount is > 0) body["dictation_count"] = dictationCount.Value;
+        if (!string.IsNullOrEmpty(errorCode)) body["error_code"] = Settings.CoarseErrorCode(errorCode);
+        if (!string.IsNullOrEmpty(onboardingStep)) body["onboarding_step"] = onboardingStep;
+        if (firstLaunch == true) body["first_launch"] = true;
+        if (firstDictation == true) body["first_dictation"] = true;
+        if (!string.IsNullOrEmpty(latencyBucket)) body["latency_bucket"] = latencyBucket;
+        if (!string.IsNullOrEmpty(retentionPing)) body["retention_ping"] = retentionPing;
+        _ = await PostAsync<JsonElement>("/api/stats", body, cancellation);
+    }
+
+    internal async Task SubmitFeedbackAsync(
+        Guid id,
+        string category,
+        string message,
+        string? contactEmail,
+        bool attachLogs,
+        string? logs,
+        Guid? installId,
+        string channel,
+        bool cloud,
+        CancellationToken cancellation)
+    {
+        var body = new Dictionary<string, object>
+        {
+            ["id"] = id.ToString(),
+            ["category"] = category == "feedback" ? "feedback" : "bug",
+            ["message"] = message.Trim(),
+            ["attach_logs"] = attachLogs,
+            ["platform"] = "windows",
+            ["app_version"] = Settings.VersionText,
+            ["os_version"] = Settings.CoarseOsVersion(),
+            ["channel"] = channel == "beta" ? "beta" : "stable",
+            ["mode"] = cloud ? "pro" : "local",
+        };
+        if (!string.IsNullOrWhiteSpace(contactEmail)) body["contact_email"] = contactEmail.Trim();
+        if (attachLogs && !string.IsNullOrWhiteSpace(logs)) body["logs"] = logs.Length > 32_000 ? logs[..32_000] : logs;
+        if (installId is { } iid) body["install_id"] = iid.ToString();
+
+        using var request = JsonRequest("/api/feedback", body);
+        if (HasSession)
+        {
+            try
+            {
+                string bearer = await AccessAsync(null, cancellation);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            }
+            catch (Exception error) when (error is VoiceError or ServiceError or HttpRequestException or OperationCanceledException)
+            {
+                // Allow signed-out / expired-session users to still send feedback.
+            }
+        }
+        using var response = await http.SendAsync(request, cancellation);
+        CheckStatus(response);
+    }
 
     internal async Task SubscribeAsync(string email, string locale, CancellationToken cancellation) =>
         _ = await PostAsync<JsonElement>("/api/updates/subscribe", new

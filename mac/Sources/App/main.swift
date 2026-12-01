@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var transcriptionObserver: AnyCancellable?
     private var languageObserver: NSObjectProtocol?
     private var consentTimer: Timer?
+    private var retentionTimer: Timer?
+    private var lastTurnLatencyMS: [String: Double] = [:]
     private var bugWindow: NSWindow?
     let monitor = PermissionMonitor()
     let engine: DictationEngineProtocol
@@ -183,7 +185,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         HandsFreeCursorBridge.shared.onStop = { [weak self] in
             self?.wake?.stopCursorIfActive()
         }
+        let shouldShowDiagnosticsNotice = AnonymousStats.applyDefaultOnMigrationIfNeeded()
+        diagnostics.beginLocalBreadcrumbs()
+        AnonymousHealthMonitor.shared.start { [weak self] in self?.effectiveLocalDictation ?? true }
         AnonymousStats.shared.recordFirstLaunchIfNeeded(localMode: effectiveLocalDictation)
+        AnonymousStats.shared.recordRetentionIfNeeded(localMode: effectiveLocalDictation)
+        retentionTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                AnonymousStats.shared.recordRetentionIfNeeded(localMode: self.effectiveLocalDictation)
+            }
+        }
         engine.onProcessingProgress = { [weak self] progress in
             self?.hud.setProcessingProgress(progress)
         }
@@ -213,15 +225,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         hud.onDiscard = { [weak self] in self?.hud.show(.hidden) }
         engine.onDelivery = { [weak self] record in
             if let self, !record.isDiagnostic {
-                AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation)
+                let latency = self.lastTurnLatencyMS.removeValue(forKey: record.id)
+                AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation, latencyMS: latency)
+                if record.outcome == .failed {
+                    AnonymousStats.shared.recordError("paste_failed", localMode: self.effectiveLocalDictation)
+                }
             }
             self?.diagnostics.delivery(record)
             return self?.recentTranscripts.record(record) ?? false
         }
-        auth.onDiagnosticError = { [weak self] code in self?.diagnostics.event(DiagnosticEvent("client_error", errorCode: code)) }
+        auth.onDiagnosticError = { [weak self] code in
+            if let self {
+                AnonymousStats.shared.recordError(code, localMode: self.effectiveLocalDictation)
+            }
+            self?.diagnostics.event(DiagnosticEvent("client_error", errorCode: code))
+        }
         engine.onDiagnostic = { [weak self] event in
-            if let self, event.name == "dictation_fail" {
-                AnonymousStats.shared.recordError(event.errorCode, localMode: self.effectiveLocalDictation)
+            if let self {
+                if event.name == "dictation_success", let tid = event.turnID, let ms = event.latencyMS {
+                    self.lastTurnLatencyMS[tid] = ms
+                    if self.lastTurnLatencyMS.count > 40 { self.lastTurnLatencyMS.removeAll() }
+                } else if event.name == "dictation_fail" || event.name == "client_error" {
+                    AnonymousStats.shared.recordError(event.errorCode, localMode: self.effectiveLocalDictation)
+                }
             }
             self?.diagnostics.event(event)
         }
@@ -287,6 +313,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             case .openAccount: self?.openAccountSettings()
             case .openLocalModel: self?.openLocalModelSetup()
             case .openWhatsNew: self?.openWhatsNew()
+            case .openDiagnosticsSettings:
+                self?.settingsNavigation.pane = .general
+                self?.openSettings()
             default: break
             }
         }
@@ -295,6 +324,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             updateLoginItem() // a diagnostics copy must never take over the login item
             if let upgradedVersion = UpdateReminder.detectJustUpdated() {
                 showUpdatedNotice(version: upgradedVersion, onboardingCompleted: Prefs.onboardingCompleted)
+                if shouldShowDiagnosticsNotice && Prefs.onboardingCompleted {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 10.5) { [weak self] in
+                        if self?.hud.state == .hidden { self?.hud.show(.diagnosticsNotice) }
+                    }
+                }
+            } else if shouldShowDiagnosticsNotice && Prefs.onboardingCompleted {
+                hud.show(.diagnosticsNotice)
             }
         }
         let permissions = PermissionMonitor.read(previous: nil)
@@ -540,7 +576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         add(menu, L("menu.setup"), #selector(openSetup))
         menu.addItem(.separator())
         if updater != nil { add(menu, L("menu.updates"), #selector(checkUpdates)) }
-        add(menu, UILanguage.isKorean ? "문제 신고…" : "Report a bug…", #selector(reportBug))
+        add(menu, L("menu.feedback"), #selector(reportBug))
         if auth.isSignedIn {
             add(menu, L("menu.signOut"), #selector(signOut))
         } else {
@@ -700,13 +736,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
     @objc func reportBug() {
-        guard auth.isSignedIn else { showOnboarding(at: .signIn); return }
-        diagnostics.begin()
+        diagnostics.beginLocalBreadcrumbs()
+        if auth.isSignedIn { diagnostics.begin() }
         if bugWindow?.isVisible != true {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 596, height: 536), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = UILanguage.isKorean ? "문제 신고" : "Report a bug"
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 510), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = L("feedback.title")
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: BugReportView(diagnostics: diagnostics))
+            window.contentView = NSHostingView(rootView: BugReportView(diagnostics: diagnostics, localMode: effectiveLocalDictation))
             window.center(); bugWindow = window
         }
         bugWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -776,7 +812,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                     Prefs.automaticallyInstallUpdates = on
                     self?.updater?.automaticallyDownloadsUpdates = on
                     self?.updateReminder.cancelStagedInstallIfDisabled()
-                }
+                },
+                onOpenFeedback: { [weak self] in self?.reportBug() }
             ))
             w.center(); settingsWindow = w
         }

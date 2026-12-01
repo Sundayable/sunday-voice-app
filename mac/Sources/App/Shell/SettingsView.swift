@@ -44,19 +44,22 @@ struct SettingsView: View {
     var onLocalDictationToggled: ((Bool) -> Void)? = nil
     var autoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates
     var onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil
+    var onOpenFeedback: (() -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
 
     init(model: OnboardingModel, words: VocabularyModel, pane: Pane = .account,
          meetings: MeetingCoordinator? = nil, navigation: SettingsNavigation? = nil,
          onSignOut: @escaping () -> Void, onLocalDictationToggled: ((Bool) -> Void)? = nil,
          autoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates,
-         onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil) {
+         onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil,
+         onOpenFeedback: (() -> Void)? = nil) {
         self.model = model; self.words = words; self.meetings = meetings
         self.navigation = navigation ?? SettingsNavigation(pane: pane)
         self.onSignOut = onSignOut
         self.onLocalDictationToggled = onLocalDictationToggled
         self.autoInstallUpdates = autoInstallUpdates
         self.onAutoInstallUpdatesChange = onAutoInstallUpdatesChange
+        self.onOpenFeedback = onOpenFeedback
     }
 
     var body: some View {
@@ -118,7 +121,8 @@ struct SettingsView: View {
                                                        onOpenMeetings: { navigation.pane = .meetings },
                                                        onClipboardChange: model.engine.updateKeepTranscriptOnClipboard,
                                                        initialAutoInstallUpdates: autoInstallUpdates,
-                                                       onAutoInstallUpdatesChange: onAutoInstallUpdatesChange)
+                                                       onAutoInstallUpdatesChange: onAutoInstallUpdatesChange,
+                                                       onOpenFeedback: onOpenFeedback)
                             }
                         }
                         .padding(32).frame(maxWidth: .infinity, alignment: .leading)
@@ -475,12 +479,14 @@ private struct GeneralPane: View {
     var onOpenMeetings: () -> Void
     var onClipboardChange: (Bool) -> Void
     var onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil
+    var onOpenFeedback: (() -> Void)? = nil
     @State private var keepOnClipboard = Prefs.keepTranscriptOnClipboard
     @State private var sounds = Prefs.soundsEnabled
     @State private var recentContext = Prefs.useRecentContext
     @State private var screenContext = Prefs.useScreenContext
     @State private var openAtLogin = Prefs.openAtLogin
     @State private var autoInstallUpdates: Bool
+    @State private var betaChannel = Prefs.updateChannel == "beta"
     @State private var language = UILanguage.choice
     @Environment(\.colorScheme) private var scheme
 
@@ -493,7 +499,8 @@ private struct GeneralPane: View {
          onOpenMeetings: @escaping () -> Void,
          onClipboardChange: @escaping (Bool) -> Void,
          initialAutoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates,
-         onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil) {
+         onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil,
+         onOpenFeedback: (() -> Void)? = nil) {
         self.model = model
         self.onSoundsChange = onSoundsChange
         self.onRecentContextChange = onRecentContextChange
@@ -503,6 +510,7 @@ private struct GeneralPane: View {
         self.onOpenMeetings = onOpenMeetings
         self.onClipboardChange = onClipboardChange
         self.onAutoInstallUpdatesChange = onAutoInstallUpdatesChange
+        self.onOpenFeedback = onOpenFeedback
         self._autoInstallUpdates = State(initialValue: initialAutoInstallUpdates)
     }
 
@@ -629,6 +637,11 @@ private struct GeneralPane: View {
                             Prefs.automaticallyInstallUpdates = on
                             onAutoInstallUpdatesChange?(on)
                         }
+                        SettingsToggleRow(title: L("settings.betaUpdates.title"),
+                                          detail: L("settings.betaUpdates.body"),
+                                          isOn: $betaChannel) { on in
+                            Prefs.updateChannel = on ? "beta" : "stable"
+                        }
                         SettingsToggleRow(title: L("settings.sounds"), isOn: $sounds) { on in
                             Prefs.soundsEnabled = on; onSoundsChange(on)
                         }
@@ -692,11 +705,19 @@ private struct GeneralPane: View {
             }
             .frame(maxWidth: 540)
 
-            // 4. Opt-in anonymous usage stats (default OFF)
+            // 4. Anonymous diagnostics (default ON with opt-out) & in-app feedback
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: L("stats.sectionTitle").uppercased())
                     .font(Theme.label(10.5)).foregroundStyle(Theme.muted(scheme))
                 AnonymousStatsCard(compact: false, localMode: model.effectiveLocalDictation)
+                if let onOpenFeedback {
+                    HStack {
+                        Button(L("menu.feedback"), action: onOpenFeedback)
+                            .buttonStyle(GhostButton())
+                        Spacer()
+                    }
+                    .padding(.top, 2)
+                }
             }
             .frame(maxWidth: 540)
 

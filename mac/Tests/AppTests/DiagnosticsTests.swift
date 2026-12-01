@@ -1,5 +1,7 @@
 import XCTest
 @testable import Sunday_Voice
+
+@MainActor
 final class DiagnosticsTests: XCTestCase {
     func testCrashSummaryExcludesOtherAppsPathsAndUnapprovedFields() throws {
         let report: [String: Any] = ["bundleInfo": ["CFBundleIdentifier": "test.voice"],
@@ -14,5 +16,102 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertFalse(summary.contains("example.com"))
         XCTAssertFalse(summary.contains("secret"))
         XCTAssertNil(CrashSummary.extract(data, bundleID: "other.app"))
+    }
+
+    func testCoarseErrorCodesAndLatencyBucketsMapExpectedFailureClasses() {
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("local_model_missing"), "local_model_missing")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("http 402 payment_required"), "http_402")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("403 forbidden"), "http_403")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("502 bad gateway"), "http_5xx")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("model_download_failed"), "model_download_failed")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("microphone denied"), "mic_denied")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("accessibility missing"), "ax_missing")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("crash"), "crash")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("hang"), "hang")
+        XCTAssertEqual(AnonymousStats.latencyBucket(ms: 250), "lt_500ms")
+        XCTAssertEqual(AnonymousStats.latencyBucket(ms: 750), "500ms_1s")
+        XCTAssertEqual(AnonymousStats.latencyBucket(ms: 1500), "1s_2s")
+        XCTAssertEqual(AnonymousStats.latencyBucket(ms: 3500), "2s_5s")
+        XCTAssertEqual(AnonymousStats.latencyBucket(ms: 7500), "5s_10s")
+        XCTAssertEqual(AnonymousStats.latencyBucket(ms: 12000), "gt_10s")
+    }
+
+    func testRetentionPingsFireAtD1AndD7OnceEach() async throws {
+        let stats = AnonymousStats()
+        var firstSeen: String? = "2026-11-20"
+        var d1Sent = false
+        var d7Sent = false
+        var bodies: [[String: Any]] = []
+        stats.isEnabled = { true }
+        stats.installID = { "00000000-0000-4000-8000-000000000099" }
+        stats.firstSeenDay = { firstSeen }
+        stats.setFirstSeenDay = { firstSeen = $0 }
+        stats.hasSentD1 = { d1Sent }
+        stats.markD1Sent = { d1Sent = true }
+        stats.hasSentD7 = { d7Sent }
+        stats.markD7Sent = { d7Sent = true }
+        stats.now = { Date(timeIntervalSince1970: 1795996800) } // 2026-11-28 UTC -> 8 days after 11-20
+        stats.sendRequest = { req in
+            if let data = req.httpBody, let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                await MainActor.run { bodies.append(obj) }
+            }
+        }
+
+        stats.recordRetentionIfNeeded(localMode: true)
+        stats.recordRetentionIfNeeded(localMode: true)
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        let pings = bodies.compactMap { $0["retention_ping"] as? String }.sorted()
+        XCTAssertEqual(pings, ["d1", "d7"])
+    }
+
+    func testFeedbackClientRespectsExplicitLogConsentAndWorksSignedOut() async throws {
+        let client = FeedbackClient()
+        var captured: [[String: Any]] = []
+        client.sendRequest = { req in
+            XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"))
+            if let data = req.httpBody, let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                await MainActor.run { captured.append(obj) }
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (Data("{\"ok\":true}".utf8), resp)
+        }
+
+        try await client.submit(
+            category: .bug,
+            message: "Mic button did not respond",
+            contactEmail: nil,
+            attachLogs: false,
+            logs: "should-not-send",
+            localMode: true
+        )
+        try await client.submit(
+            category: .feedback,
+            message: "Great local dictation speed",
+            contactEmail: "user@example.com",
+            attachLogs: true,
+            logs: "{\"name\":\"app_launch\"}",
+            localMode: true
+        )
+
+        XCTAssertEqual(captured.count, 2)
+        XCTAssertEqual(captured[0]["attach_logs"] as? Bool, false)
+        XCTAssertNil(captured[0]["logs"])
+        XCTAssertNil(captured[0]["contact_email"])
+        XCTAssertEqual(captured[1]["attach_logs"] as? Bool, true)
+        XCTAssertEqual(captured[1]["logs"] as? String, "{\"name\":\"app_launch\"}")
+        XCTAssertEqual(captured[1]["contact_email"] as? String, "user@example.com")
+    }
+
+    func testUpdateChannelSwitchesBetaAppcastFeed() {
+        let saved = UserDefaults.standard.object(forKey: "updateChannel")
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: "updateChannel") }
+            else { UserDefaults.standard.removeObject(forKey: "updateChannel") }
+        }
+        Prefs.updateChannel = "stable"
+        XCTAssertEqual(Prefs.updateChannel, "stable")
+        Prefs.updateChannel = "beta"
+        XCTAssertEqual(Prefs.updateChannel, "beta")
     }
 }

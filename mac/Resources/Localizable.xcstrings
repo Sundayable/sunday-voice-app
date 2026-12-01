@@ -1273,6 +1273,210 @@
         }
       }
     },
+    "feedback.attachLogs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attach sanitized diagnostic logs (app/OS version & recent error codes only — never audio or text)"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진단 로그 함께 첨부하기 (앱·OS 버전과 최근 오류 코드만 포함 · 음성/텍스트 미포함)"
+          }
+        }
+      }
+    },
+    "feedback.category.bug": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report a problem"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문제 신고"
+          }
+        }
+      }
+    },
+    "feedback.category.feedback": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send feedback"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "의견 보내기"
+          }
+        }
+      }
+    },
+    "feedback.emailLabel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Email (optional — only if you want a reply)"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이메일 (선택 — 답변을 원할 때만 입력)"
+          }
+        }
+      }
+    },
+    "feedback.emailPlaceholder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "you@example.com"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "you@example.com"
+          }
+        }
+      }
+    },
+    "feedback.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not send right now. Check your connection and try again."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금은 보내지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요."
+          }
+        }
+      }
+    },
+    "feedback.invalidEmail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please enter a valid email address or leave it blank."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "올바른 이메일 주소를 입력하거나 비워 두세요."
+          }
+        }
+      }
+    },
+    "feedback.send": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내기"
+          }
+        }
+      }
+    },
+    "feedback.sending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내는 중…"
+          }
+        }
+      }
+    },
+    "feedback.sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Received — thank you for helping improve Sunday Voice."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잘 받았어요. 확인해서 빠르게 반영할게요."
+          }
+        }
+      }
+    },
+    "feedback.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Works in both Free Local Mode and Pro without signing in. Tell us what happened or what felt rough."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "무료 로컬 모드와 Pro 모두 로그인 없이 보낼 수 있어요. 막힌 부분이나 개선 의견을 편하게 남겨 주세요."
+          }
+        }
+      }
+    },
+    "feedback.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report a problem / Send feedback"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문제 신고 / 의견 보내기"
+          }
+        }
+      }
+    },
     "handsfree.addShortcutButton": {
       "extractionState": "manual",
       "localizations": {
@@ -2748,6 +2952,23 @@
         }
       }
     },
+    "hud.button.gotIt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Got it"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "확인"
+          }
+        }
+      }
+    },
     "hud.button.openSettings": {
       "extractionState": "manual",
       "localizations": {
@@ -2812,6 +3033,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "다시 받아쓰기"
+          }
+        }
+      }
+    },
+    "hud.button.settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Settings"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정"
           }
         }
       }
@@ -2914,6 +3152,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "클립보드에 복사됨"
+          }
+        }
+      }
+    },
+    "hud.diagnosticsNotice": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anonymous diagnostics are on (no audio or text). Turn off anytime in Settings."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "익명 진단이 켜져 있어요 (음성·텍스트 미수집). 설정에서 언제든 끌 수 있어요."
           }
         }
       }
@@ -5298,6 +5553,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "말투 카드 편집…"
+          }
+        }
+      }
+    },
+    "menu.feedback": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report a problem / Send feedback…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문제 신고 / 의견 보내기…"
           }
         }
       }
@@ -8617,13 +8889,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Runs offline on this Mac with no account needed. Downloads a one-time ~660 MB speech model in the background, and nothing leaves your Mac unless you opt in to anonymous usage stats."
+            "value": "Runs offline on this Mac with no account needed. Downloads a one-time ~660 MB speech model in the background. Your audio, transcripts, and window contents stay on this Mac."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "계정 없이 이 Mac에서 오프라인으로 작동해요. 처음 한 번 백그라운드에서 약 660 MB 음성 모델을 다운로드하며, 익명 사용 통계에 동의하지 않는 한 어떤 데이터도 Mac 밖으로 나가지 않아요."
+            "value": "계정 없이 이 Mac에서 오프라인으로 작동해요. 처음 한 번 백그라운드에서 약 660 MB 음성 모델을 내려받아요. 음성, 받아쓴 글, 창 내용은 이 Mac 밖으로 나가지 않아요."
           }
         }
       }
@@ -8835,13 +9107,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No account needed. Your audio and text stay on this Mac, and nothing leaves your Mac unless you opt in to anonymous usage stats in General."
+            "value": "No account needed. Your audio, transcripts, and window contents stay on this Mac. Anonymous diagnostics (version & error codes only) can be turned off anytime in General."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "계정이 필요 없어요. 음성과 텍스트는 이 Mac 안에만 머물며, 일반 설정에서 익명 사용 통계를 켜지 않는 한 어떤 데이터도 Mac 밖으로 나가지 않아요."
+            "value": "계정이 필요 없어요. 음성, 받아쓴 글, 창 내용은 이 Mac 안에만 남아요. 익명 진단 정보(버전·오류 코드만 포함)는 일반 설정에서 언제든 끌 수 있어요."
           }
         }
       }
@@ -8892,6 +9164,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "자동으로 업데이트 설치"
+          }
+        }
+      }
+    },
+    "settings.betaUpdates.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receive fixes on the beta channel 24 hours before stable rollout."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 수정 사항을 정식 배포 24시간 전에 베타 채널로 먼저 받아 봐요."
+          }
+        }
+      }
+    },
+    "settings.betaUpdates.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Join beta updates"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "베타 업데이트 먼저 받기"
           }
         }
       }
@@ -9865,13 +10171,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "In Free Local Mode, nothing leaves your Mac unless you turn this on."
+            "value": "Turn this off anytime to stop all diagnostics pings. Free Local Mode keeps all speech on your Mac."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "무료 로컬 모드에서는 이 옵션을 켜지 않는 한 어떤 데이터도 Mac 밖으로 나가지 않아요."
+            "value": "언제든 끄면 익명 진단 전송이 바로 멈춰요. 무료 로컬 모드에서 음성은 항상 이 Mac 안에만 남아요."
           }
         }
       }
@@ -9882,13 +10188,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Never sends audio, text, app names, window titles, screen terms, or anything that identifies you."
+            "value": "Never sends audio, transcripts, typed text, contacts, emails, or window contents."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "음성, 텍스트, 앱 이름, 창 제목, 화면 용어나 개인을 식별할 수 있는 정보는 절대 보내지 않아요."
+            "value": "음성, 받아쓴 글, 입력한 텍스트, 연락처, 이메일, 창 내용은 절대 보내지 않아요."
           }
         }
       }
@@ -9950,13 +10256,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Anonymous usage stats"
+            "value": "Anonymous diagnostics"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "익명 사용 통계"
+            "value": "익명 진단 정보"
           }
         }
       }
@@ -9984,13 +10290,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off by default. Sends only app version, local or Pro mode, daily dictation count, error codes, and setup step completion using a random ID you can reset anytime."
+            "value": "On by default to catch setup blockers and errors quickly. Sends only a random resettable ID, app/OS version, mode, onboarding step, latency bucket, error/crash codes, and D1/D7 pings (deleted after 90 days)."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "기본값은 꺼짐이에요. 언제든 재설정할 수 있는 익명 ID로 앱 버전, 로컬/Pro 모드, 일일 받아쓰기 횟수, 오류 코드, 초기 설정 완료 단계만 보내요."
+            "value": "초기 설정 문제와 오류를 빠르게 고치기 위해 기본으로 켜져 있어요. 재설정 가능한 익명 ID, 앱·OS 버전, 모드, 온보딩 단계, 처리 시간 구간, 오류·충돌 코드, D1/D7 재사용 신호만 보내며 90일 뒤 자동 삭제해요."
           }
         }
       }
@@ -10001,13 +10307,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share anonymous usage stats"
+            "value": "Share anonymous diagnostics"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "익명 사용 통계 보내기"
+            "value": "익명 진단 정보 보내기"
           }
         }
       }
