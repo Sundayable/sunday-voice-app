@@ -41,7 +41,20 @@ error.noSpeech	No speech heard	말소리를 못 들었어요
 error.password	Won't paste into a password field	비밀번호 칸에는 붙이지 않아요
 error.subscriptionRequired	Pro ($19/mo) is needed for cloud dictation. Use Free Local Mode or upgrade.	클라우드 받아쓰기는 Pro(월 $19) 플랜이 필요해요. 로컬 모드를 쓰거나 업그레이드해 주세요.
 error.tooShort	Too short. Keep holding while you speak	너무 짧았어요. 누른 채로 말해 주세요
+feedback.attachLogs	Attach sanitized diagnostic logs (app/OS version & recent error codes only — never audio or text)	진단 로그 함께 첨부하기 (앱·OS 버전과 최근 오류 코드만 포함 · 음성/텍스트 미포함)
+feedback.category.bug	Report a problem	문제 신고
+feedback.category.feedback	Send feedback	의견 보내기
+feedback.emailLabel	Email (optional — only if you want a reply)	이메일 (선택 — 답변을 원할 때만 입력)
+feedback.emailPlaceholder	you@example.com	you@example.com
+feedback.failed	Could not send right now. Check your connection and try again.	지금은 보내지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.
+feedback.invalidEmail	Please enter a valid email address or leave it blank.	올바른 이메일 주소를 입력하거나 비워 두세요.
+feedback.send	Send	보내기
+feedback.sending	Sending…	보내는 중…
+feedback.sent	Received — thank you for helping improve Sunday Voice.	잘 받았어요. 확인해서 빠르게 반영할게요.
+feedback.subtitle	Works in both Free Local Mode and Pro without signing in. Tell us what happened or what felt rough.	무료 로컬 모드와 Pro 모두 로그인 없이 보낼 수 있어요. 막힌 부분이나 개선 의견을 편하게 남겨 주세요.
+feedback.title	Report a problem / Send feedback	문제 신고 / 의견 보내기
 hud.copied	Copied to clipboard	클립보드에 복사됨
+hud.diagnosticsNotice	Anonymous diagnostics are on (no audio or text). Turn off anytime in Settings → General.	익명 진단이 켜져 있어요 (음성·텍스트 미수집). 설정 → 일반에서 언제든 끌 수 있어요.
 hud.done	Pasted	붙였어요
 hud.mode.bilingual	As spoken	원문
 hud.mode.english	English	영어
@@ -99,6 +112,7 @@ keys.title.onboarding	Choose your keys	사용할 키 고르기
 keys.title.settings	Keys	키 설정
 keys.typingKey	That key is used for typing. Try a two-key combo, a function key (F1–F24), or a mouse side button.	이 키는 평소 글 쓸 때 필요해요. 두 키 조합이나 F1–F24 키, 마우스 옆 버튼을 써 보세요.
 menu.downloadLocalModel	Download local speech model (Free)	로컬 음성 모델 다운로드 (무료)
+menu.feedback	Report a problem / Send feedback…	문제 신고 / 의견 보내기…
 menu.language.system	Follow system	시스템 따라감
 menu.listening.bilingual	Listening · as spoken	듣는 중 · 원문
 menu.listening.translate	Listening · English	듣는 중 · 영어로
@@ -192,7 +206,7 @@ ob.try.title	Try it right here	여기서 바로 써 보세요
 ob.welcome.body	Hold a key, talk in Korean, English or both, let go. The text lands where your cursor is — cleaned up, or in natural English.	키를 누른 채 한국어든 영어든 섞어서 말하고 놓으세요. 커서가 있는 곳에 깔끔하게, 또는 자연스러운 영어로 들어가요.
 ob.welcome.fine	Setup takes about two minutes. You can switch between Free and Pro anytime in Settings.	설정은 2분 정도 걸려요. 무료와 Pro는 설정에서 언제든 바꿀 수 있어요.
 ob.welcome.local.badge	Default · Free	기본 · 무료
-ob.welcome.local.body	Runs offline on this PC with no account needed. Downloads a one-time 148 MB speech model in the background. Nothing leaves your PC unless you turn on anonymous usage stats.	계정 없이 이 PC에서 오프라인으로 작동해요. 처음 한 번 백그라운드에서 148 MB 음성 모델을 다운로드해요. 익명 사용 통계를 켜지 않으면 어떤 데이터도 PC 밖으로 나가지 않아요.
+ob.welcome.local.body	Runs offline on this PC with no account needed. Downloads a one-time 148 MB speech model in the background. Your audio, transcripts, and window contents stay on this PC.	계정 없이 이 PC에서 오프라인으로 작동해요. 처음 한 번 백그라운드에서 148 MB 음성 모델을 다운로드해요. 음성, 받아쓴 글, 창 내용은 이 PC 밖으로 나가지 않아요.
 ob.welcome.local.title	Free Local Mode	무료 로컬 모드
 ob.welcome.pro.badge	$19/mo USD	월 $19 USD
 ob.welcome.pro.body	Cloud dictation with AI cleanup in Korean and English, plus Dictate in English.	클라우드 받아쓰기(한국어·영어), AI 문장 다듬기, 영어로 받아쓰기를 쓸 수 있어요.
@@ -204,8 +218,10 @@ ob.welcome.startLocal	Start free (Local Mode)	무료 로컬 모드로 시작
 ob.welcome.title	Speak. It types, in your words.	말하면, 내 말투로 써 드려요.
 settings.account	Account	계정
 settings.account.body	Your signed-in account and plan.	로그인한 계정과 구독 플랜이에요.
-settings.account.localBody	No account needed. Your audio and text stay on this PC. Nothing leaves your PC unless you turn on anonymous usage stats in General.	계정이 필요 없어요. 음성과 텍스트는 이 PC 안에만 남고, 일반 설정에서 익명 사용 통계를 켜지 않으면 어떤 데이터도 PC 밖으로 나가지 않아요.
+settings.account.localBody	No account needed. Your audio, transcripts, and window contents stay on this PC. Anonymous diagnostics (version & error codes only) can be turned off anytime in General.	계정이 필요 없어요. 음성, 받아쓴 글, 창 내용은 이 PC 안에만 남아요. 익명 진단 정보(버전·오류 코드만 포함)는 일반 설정에서 언제든 끌 수 있어요.
 settings.account.localTitle	Free Local Mode	무료 로컬 모드
+settings.betaUpdates.body	Receive fixes on the beta channel 24 hours before stable rollout.	새 수정 사항을 정식 배포 24시간 전에 베타 채널로 먼저 받아 봐요.
+settings.betaUpdates.title	Join beta updates	베타 업데이트 먼저 받기
 settings.general	General	일반
 settings.general.body	Dictation mode, microphone, language, and updates.	받아쓰기 모드, 마이크, 언어, 업데이트를 설정해요.
 settings.general.sectionApp	App & PC	앱 및 PC
@@ -219,17 +235,17 @@ settings.openAtLogin	Open when I sign in to Windows	Windows에 로그인할 때 
 settings.overview	Overview	한눈에 보기
 settings.overview.body	Your current keys and settings. Select Change to edit one.	지금 쓰는 키와 설정이에요. 바꾸기를 누르면 수정할 수 있어요.
 settings.sectionUpdates	Updates	업데이트
-settings.updates.manual	Sunday Voice checks for updates only when you ask, so Free Local Mode never connects to the internet on its own.	업데이트는 직접 확인할 때만 찾아요. 그래서 무료 로컬 모드는 스스로 인터넷에 연결하지 않아요.
+settings.updates.manual	Check for updates on your chosen channel (Stable or Beta). Turning off anonymous diagnostics stops all background telemetry.	선택한 채널(정식 또는 베타)의 업데이트를 확인할 수 있어요. 익명 진단 정보를 끄면 백그라운드 진단 전송이 모두 멈춰요.
 settings.version	Sunday Voice for Windows Beta {0}	Sunday Voice Windows 베타 {0}
-stats.localHonestNote	In Free Local Mode, nothing leaves your PC unless you turn this on.	무료 로컬 모드에서는 이 옵션을 켜지 않으면 어떤 데이터도 PC 밖으로 나가지 않아요.
-stats.neverSent	Never sends audio, text, app names, window titles, screen terms, or anything that identifies you.	음성, 텍스트, 앱 이름, 창 제목, 화면 용어나 개인을 식별할 수 있는 정보는 절대 보내지 않아요.
+stats.localHonestNote	Turn this off anytime to stop all diagnostics pings. Free Local Mode keeps all speech on your PC.	언제든 끄면 익명 진단 전송이 바로 멈춰요. 무료 로컬 모드에서 음성은 항상 이 PC 안에만 남아요.
+stats.neverSent	Never sends audio, transcripts, typed text, contacts, emails, or window contents.	음성, 받아쓴 글, 입력한 텍스트, 연락처, 이메일, 창 내용은 절대 보내지 않아요.
 stats.privacyLink	Privacy Policy	개인정보 처리방침
 stats.resetID	Reset random ID	익명 ID 재설정
 stats.resetIDDone	New random ID created	새 익명 ID로 바꿨어요
-stats.sectionTitle	Anonymous usage stats	익명 사용 통계
+stats.sectionTitle	Anonymous diagnostics	익명 진단 정보
 stats.termsLink	Terms of Service	이용약관
-stats.toggleBody	Off by default. Sends only app version, local or Pro mode, daily dictation count, error codes, and setup step completion using a random ID you can reset anytime.	기본값은 꺼짐이에요. 언제든 재설정할 수 있는 익명 ID로 앱 버전, 로컬/Pro 모드, 일일 받아쓰기 횟수, 오류 코드, 초기 설정 완료 단계만 보내요.
-stats.toggleTitle	Share anonymous usage stats	익명 사용 통계 보내기
+stats.toggleBody	On by default to catch setup blockers and errors quickly. Sends only a random resettable ID, app/OS version, mode, onboarding step, latency bucket, error/crash codes, and D1/D7 pings (deleted after 90 days).	초기 설정 문제와 오류를 빠르게 고치기 위해 기본으로 켜져 있어요. 재설정 가능한 익명 ID, 앱·OS 버전, 모드, 온보딩 단계, 처리 시간 구간, 오류·충돌 코드, D1/D7 재사용 신호만 보내며 90일 뒤 자동 삭제해요.
+stats.toggleTitle	Share anonymous diagnostics	익명 진단 정보 보내기
 summary.english	Dictate in English	영어로 받아쓰기
 summary.hold	Hold {0}	{0} 길게 누르기
 summary.howBoth	Hold {0} or {1} while you speak, then let go to paste.	{0} 또는 {1} 중 하나를 누른 채 말하고 놓으면 입력돼요.

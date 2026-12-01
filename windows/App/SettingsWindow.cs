@@ -244,9 +244,12 @@ internal sealed class SettingsWindow : Form
 
         column.Controls.Add(Ui.Section(Get("stats.sectionTitle")));
         column.Controls.Add(Cards.Stats(voice, Section, compact: false));
+        column.Controls.Add(new BrandButton(Get("menu.feedback"), ButtonKind.Ghost, (_, _) => voice.OpenFeedback()) { Margin = new Padding(0, 6, 0, 8) });
 
         column.Controls.Add(Ui.Section(Get("settings.sectionUpdates")));
         var updates = new Card(Section);
+        updates.Controls.Add(Ui.ToggleRow(Get("settings.betaUpdates.title"), Get("settings.betaUpdates.body"), voice.Settings.NormalizedChannel == "beta", inner, voice.SetUpdateChannel));
+        updates.Controls.Add(Ui.Divider(inner));
         var result = Ui.Status(inner);
         BrandButton? check = null;
         check = new BrandButton(Get("menu.updates"), ButtonKind.Ghost, async (_, _) =>

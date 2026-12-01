@@ -947,8 +947,11 @@ struct AnonymousStatsCard: View {
                         .labelsHidden()
                         .accessibilityLabel(L("stats.toggleTitle"))
                         .onChange(of: enabled) { _, on in
-                            Prefs.anonymousStatsEnabled = on
-                            if on { AnonymousStats.shared.recordFirstLaunchIfNeeded(localMode: localMode) }
+                            Prefs.setAnonymousStatsEnabledByUser(on)
+                            if on {
+                                AnonymousStats.shared.recordFirstLaunchIfNeeded(localMode: localMode)
+                                AnonymousStats.shared.recordRetentionIfNeeded(localMode: localMode)
+                            }
                         }
                 }
                 Text(verbatim: L("stats.toggleBody"))

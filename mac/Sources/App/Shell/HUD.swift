@@ -18,9 +18,11 @@ enum HUDState: Equatable {
     case tidyRestored
     /// Quiet post-update banner shown once after an automatic/manual version upgrade.
     case updated(version: String)
+    /// One-time non-blocking notice informing updating users that anonymous diagnostics are enabled (opt-out in Settings).
+    case diagnosticsNotice
 }
 
-enum HUDAction: Equatable { case close, reconnect, microphoneSettings, accessibilitySettings, retryTranscription, openAccount, openLocalModel, downloadLocalOrUpgrade, openWhatsNew }
+enum HUDAction: Equatable { case close, reconnect, microphoneSettings, accessibilitySettings, retryTranscription, openAccount, openLocalModel, downloadLocalOrUpgrade, openWhatsNew, openDiagnosticsSettings }
 
 /// Branded recording pill. Near-solid brand surface (not system material) so it stays legible
 /// over any app: light = Card + 2px Ink border + hard offset; dark = Night + Paper type.
@@ -120,6 +122,7 @@ final class HUD {
         case .tidied: schedule(5) { [weak self] in if self?.state == .tidied { self?.show(.hidden) } }
         case .tidyUnchanged, .tidyRestored: schedule(1.8) { [weak self] in if self?.state == next { self?.show(.hidden) } }
         case .updated: schedule(10) { [weak self] in if case .updated = self?.state { self?.show(.hidden) } }
+        case .diagnosticsNotice: schedule(14) { [weak self] in if case .diagnosticsNotice = self?.state { self?.show(.hidden) } }
         default: break
         }
     }
@@ -199,10 +202,11 @@ extension HUDState {
     var isPersistentNotice: Bool {
         if isTidy { return true }
         if case .updated = self { return true }
+        if case .diagnosticsNotice = self { return true }
         return false
     }
     var hasButtons: Bool {
-        switch self { case .pending, .tidied, .updated: return true; case .error(_, let a): return a != .close; default: return false }
+        switch self { case .pending, .tidied, .updated, .diagnosticsNotice: return true; case .error(_, let a): return a != .close; default: return false }
     }
 }
 
@@ -317,6 +321,11 @@ struct HUDView: View {
             Image(systemName: "sparkles").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.approval)
             Text(verbatim: L("hud.updated", version)).font(Theme.text(13, medium: true))
             pillButton(L("hud.button.whatsNew"), primary: true) { onAction(.openWhatsNew) }
+        case .diagnosticsNotice:
+            Image(systemName: "chart.bar.doc.horizontal").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(quiet)
+            Text(verbatim: L("hud.diagnosticsNotice")).font(Theme.text(12.5, medium: true))
+            pillButton(L("hud.button.settings"), primary: true) { onAction(.openDiagnosticsSettings) }
+            pillButton(L("hud.button.gotIt"), primary: false) { onAction(.close) }
         case .error(let message, let action):
             Image(systemName: "exclamationmark.circle").font(.system(size: 12.5, weight: .medium)).foregroundStyle(quiet)
             Text(verbatim: message).font(Theme.text(13, medium: true)).lineLimit(1)

@@ -60,13 +60,47 @@ public sealed class DictationTests
     }
 
     [Fact]
-    public void DefaultSettingsKeepNetworkOptInsOff()
+    public void DefaultSettingsEnableAnonymousDiagnosticsWithOptOutAndKeepCloudOff()
     {
         var settings = new Settings();
-        Assert.False(settings.ShareStats);
+        Assert.True(settings.ShareStats);
         Assert.False(settings.PreferCloud);
+        Assert.Equal("stable", settings.NormalizedChannel);
         Assert.Equal(0, settings.MouseButton);
         Assert.NotEqual(Guid.Empty, settings.InstallId);
+
+        Assert.True(settings.ApplyDefaultOnMigrationIfNeeded());
+        Assert.False(settings.ApplyDefaultOnMigrationIfNeeded());
+
+        settings.SetShareStatsByUser(false);
+        Assert.False(settings.ShareStats);
+        Assert.True(settings.DiagnosticsExplicitChoice);
+    }
+
+    [Fact]
+    public void DiagnosticsCoarseMappingLatencyAndRetentionMatchContract()
+    {
+        Assert.Equal("local_model_missing", Settings.CoarseErrorCode("local_model_missing"));
+        Assert.Equal("http_402", Settings.CoarseErrorCode("402 payment_required"));
+        Assert.Equal("http_403", Settings.CoarseErrorCode("403 forbidden"));
+        Assert.Equal("http_5xx", Settings.CoarseErrorCode("503 service unavailable"));
+        Assert.Equal("model_download_failed", Settings.CoarseErrorCode("model_download_failed"));
+        Assert.Equal("mic_denied", Settings.CoarseErrorCode("mic_denied"));
+        Assert.Equal("crash", Settings.CoarseErrorCode("crash"));
+        Assert.Equal("hang", Settings.CoarseErrorCode("hang"));
+        Assert.Equal("unknown", Settings.CoarseErrorCode("private user words never leak"));
+
+        Assert.Equal("lt_500ms", Settings.LatencyBucket(300));
+        Assert.Equal("500ms_1s", Settings.LatencyBucket(750));
+        Assert.Equal("1s_2s", Settings.LatencyBucket(1500));
+        Assert.Equal("2s_5s", Settings.LatencyBucket(3200));
+        Assert.Equal("5s_10s", Settings.LatencyBucket(8000));
+        Assert.Equal("gt_10s", Settings.LatencyBucket(14000));
+
+        var s = new Settings { FirstSeenDay = "2026-11-20" };
+        var day8 = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        Assert.Equal(["d1", "d7"], Settings.DueRetentionPings(s, day8));
+        Assert.Empty(Settings.DueRetentionPings(s, day8));
     }
 
     [Fact]
