@@ -81,11 +81,16 @@ internal static partial class Native
         if (window == 0) return default;
         uint thread = GetWindowThreadProcessId(window, 0);
         var info = new ThreadInfo { Size = (uint)Marshal.SizeOf<ThreadInfo>() };
-        return thread != 0 && GetGUIThreadInfo(thread, ref info) ? new(window, info.Focus, thread) : default;
+        nint focus = thread != 0 && GetGUIThreadInfo(thread, ref info) ? info.Focus : 0;
+        return new(window, focus, thread);
     }
+
+    internal static bool SameWindow(Target expected, Target current) =>
+        expected.Window != 0 && current.Window == expected.Window;
 
     internal static bool IsNativePassword(Target target)
     {
+        if (target.Focus == 0) return false;
         var name = new char[80];
         int length = GetClassName(target.Focus, name, name.Length);
         return length > 0 && new string(name, 0, length).Equals("Edit", StringComparison.OrdinalIgnoreCase)

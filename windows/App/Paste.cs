@@ -74,8 +74,13 @@ internal static class Paste
         return copy;
     }
 
-    private static bool HasTarget(Native.Target target) => target.Window != 0 && target.Focus != 0
-        && Native.Foreground() == target && !Native.IsNativePassword(target);
+    internal static bool TargetMatches(Native.Target target, Native.Target current, Func<Native.Target, bool> isPassword) =>
+        Native.SameWindow(target, current)
+        && !isPassword(target)
+        && (current.Focus == 0 || !isPassword(current));
+
+    private static bool HasTarget(Native.Target target) =>
+        TargetMatches(target, Native.Foreground(), Native.IsNativePassword);
 
     private static bool ModifiersDown() => Native.Down(Keys.ControlKey) || Native.Down(Keys.ShiftKey)
         || Native.Down(Keys.Menu) || Native.Down(Keys.LWin) || Native.Down(Keys.RWin);

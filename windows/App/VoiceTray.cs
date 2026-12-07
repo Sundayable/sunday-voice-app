@@ -21,7 +21,7 @@ internal sealed class VoiceTray : ApplicationContext
     {
         BaseAddress = new(Cloud.Origin), Timeout = TimeSpan.FromSeconds(65)
     };
-    private readonly HttpClient downloads = new() { Timeout = TimeSpan.FromMinutes(3) };
+    private readonly HttpClient downloads = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly CancellationTokenSource closing = new();
     private readonly Control invoker = new();
     private readonly NotifyIcon tray;
@@ -29,13 +29,14 @@ internal sealed class VoiceTray : ApplicationContext
     private readonly Cloud cloud;
     private readonly LocalSpeech local;
     private readonly LocalSpeech turbo;
+    private readonly CohereLocalSpeech cohere;
+    private volatile bool cohereDisabledForSession;
     private readonly System.Windows.Forms.Timer duration = new() { Interval = Audio.MaxSeconds * 1000 };
     private readonly System.Windows.Forms.Timer retentionTimer = new() { Interval = 6 * 3600 * 1000 };
     private readonly System.Threading.Timer hangWatchdog;
     private readonly List<string> breadcrumbs = [];
     private readonly HashSet<string> recordedSteps = [];
-    private long lastUiPongTicks = Stopwatch.GetTimestamp();
-    private bool reportedHangThisSession;
+    private readonly HangWatchdogTracker hangTracker = new(NowSeconds());
     private LocalStreamingSession? streaming;
     private SettingsWindow? settingsWindow;
     private Onboarding? onboarding;
@@ -67,6 +68,7 @@ internal sealed class VoiceTray : ApplicationContext
         cloud = new(api);
         local = new(downloads);
         turbo = new(downloads, LocalModel.Turbo);
+        cohere = new(downloads);
         using var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         tray = new NotifyIcon { Icon = icon is null ? SystemIcons.Application : (Icon)icon.Clone(), Text = "Sunday Voice", Visible = true };
         tray.ContextMenuStrip = new ContextMenuStrip { Renderer = new BrandRenderer(), ShowImageMargin = false, Font = Theme.Body(10f) };
@@ -102,6 +104,7 @@ internal sealed class VoiceTray : ApplicationContext
         CheckPendingCrashMarker();
         retentionTimer.Tick += (_, _) => RecordRetentionIfNeeded();
         retentionTimer.Start();
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
         hangWatchdog = new System.Threading.Timer(_ => CheckUiResponsiveness(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         Prewarm();
         invoker.BeginInvoke(async () =>
@@ -123,15 +126,25 @@ internal sealed class VoiceTray : ApplicationContext
     internal bool InCloud => Settings.PreferCloud && IsPro;
     internal bool SigningIn => signIn is not null;
     internal bool AccountBusy => accountBusy;
-    internal bool ModelReady => local.IsReady;
+    internal bool ModelReady => local.IsReady || CohereActive;
+    internal bool WhisperBaseReady => local.IsReady;
     internal int? TurboPercent { get; private set; }
     internal bool TurboDownloading => turbo.IsDownloading;
-    /// Larger model, offered only once a discrete GPU has been found.
+    /// Larger Whisper model, offered only once a discrete GPU has been found.
     internal bool TurboOffered => LocalSpeech.DiscreteGpu is not null && !turbo.IsReady;
 
-    /// The model used for local dictation: large-v3-turbo on a discrete GPU, otherwise base.
-    private LocalSpeech Engine => turbo.IsReady && (!LocalSpeech.GpuProbed || LocalSpeech.DiscreteGpu is not null) ? turbo : local;
-    internal string EngineName => Engine.Choice.Name;
+    internal bool CohereReady => cohere.IsReady;
+    internal bool CohereDownloading => cohere.IsDownloading;
+    internal int? CoherePercent { get; private set; }
+    internal int CohereDownloadMb => cohere.DownloadSizeMb;
+    internal bool CohereEnabled => Settings.UseCohereBeta;
+    internal bool CohereActive => Settings.UseCohereBeta && cohere.IsReady && !cohereDisabledForSession;
+
+    /// Default Whisper engine: large-v3-turbo on a discrete GPU, otherwise base.
+    private ILocalTranscriber WhisperEngine => turbo.IsReady && (!LocalSpeech.GpuProbed || LocalSpeech.DiscreteGpu is not null) ? turbo : local;
+    /// Active local engine: opt-in Beta Cohere Transcribe 2 Nano when ready & enabled, otherwise Whisper.
+    private ILocalTranscriber Engine => CohereActive ? cohere : WhisperEngine;
+    internal string EngineName => Engine.EngineName;
     internal bool ModelDownloading => local.IsDownloading;
 
     private bool Allowed(VoiceAction action) => action == VoiceAction.Dictate || (IsPro && !accountBusy);
@@ -248,7 +261,7 @@ internal sealed class VoiceTray : ApplicationContext
         Settings.PreferCloud = useCloud;
         Save();
         Changed?.Invoke();
-        if (!useCloud && !local.IsReady && !local.IsDownloading) _ = DownloadAsync();
+        if (!useCloud && !ModelReady && !local.IsDownloading) _ = DownloadAsync();
     }
 
     internal string PrewarmLanguage => LocalSpeech.PrewarmLanguage(Settings.Language);
@@ -261,11 +274,59 @@ internal sealed class VoiceTray : ApplicationContext
         _ = Task.Run(async () =>
         {
             try { await engine.PrewarmAsync(language, closing.Token); }
+            catch (Exception error) when (ReferenceEquals(engine, cohere) && IsCohereNativeFailure(error))
+            {
+                cohereDisabledForSession = true;
+                RecordDiagnosticError("cohere_fallback");
+            }
             catch (Exception error) when (error is not OutOfMemoryException) { }
-            // The first load probes the GPU; refresh Settings so the larger model can be offered.
-            invoker.BeginInvoke(() => { Changed?.Invoke(); if (Engine != engine) Prewarm(); });
+            // The first load probes the GPU (or detects Cohere runtime backend); refresh Settings.
+            invoker.BeginInvoke(() => { Changed?.Invoke(); if (!ReferenceEquals(Engine, engine)) Prewarm(); });
         });
     }
+
+    internal void SetLocalEngine(bool useCohereBeta)
+    {
+        Settings.LocalEngine = useCohereBeta ? "cohere_beta" : "whisper";
+        if (useCohereBeta) cohereDisabledForSession = false;
+        Save();
+        Changed?.Invoke();
+        Prewarm();
+    }
+
+    internal async Task DownloadCohereAsync()
+    {
+        if (cohere.IsDownloading || cohere.IsReady) return;
+        CoherePercent = 0;
+        Changed?.Invoke();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(60));
+            await cohere.DownloadAsync(new Progress<int>(percent =>
+            {
+                if (!cohere.IsDownloading) return;
+                CoherePercent = percent;
+                ModelProgress?.Invoke(percent);
+            }), timeout.Token);
+            CoherePercent = null;
+            cohereDisabledForSession = false;
+            Settings.LocalEngine = "cohere_beta";
+            Save();
+            Notify("model.cohere.ready");
+            Prewarm();
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException)
+        {
+            CoherePercent = -1;
+            Notify("ob.localModel.failed", alert: true);
+            RecordDiagnosticError("model_download_failed");
+        }
+        finally { Changed?.Invoke(); }
+    }
+
+    private static bool IsCohereNativeFailure(Exception error) =>
+        error is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException or InvalidOperationException;
 
     internal async Task DownloadTurboAsync()
     {
@@ -392,18 +453,24 @@ internal sealed class VoiceTray : ApplicationContext
         catch { }
     }
 
+    private static double NowSeconds() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend) hangTracker.OnSuspend(NowSeconds());
+        else if (e.Mode == PowerModes.Resume) hangTracker.OnResume(NowSeconds());
+    }
+
     private void CheckUiResponsiveness()
     {
         if (closing.IsCancellationRequested || invoker.IsDisposed || !invoker.IsHandleCreated) return;
-        double elapsedSeconds = Stopwatch.GetElapsedTime(Interlocked.Read(ref lastUiPongTicks)).TotalSeconds;
-        if (!reportedHangThisSession && elapsedSeconds > 9.0)
+        if (hangTracker.ShouldReportHang(NowSeconds()))
         {
-            reportedHangThisSession = true;
             RecordDiagnosticError("hang");
         }
         try
         {
-            invoker.BeginInvoke(() => Interlocked.Exchange(ref lastUiPongTicks, Stopwatch.GetTimestamp()));
+            invoker.BeginInvoke(() => hangTracker.RecordPong(NowSeconds()));
         }
         catch { }
     }
@@ -595,11 +662,11 @@ internal sealed class VoiceTray : ApplicationContext
     private void StartRecording(VoiceAction action, Native.Target destination)
     {
         if (busy || closing.IsCancellationRequested) return;
-        if (destination.Window == 0 || destination.Focus == 0) return;
+        if (destination.Window == 0) return;
         if (Native.IsNativePassword(destination)) { overlay.Show(PillState.Error, Get("error.password")); RecordDiagnosticError("secure_field"); return; }
         bool english = action == VoiceAction.English;
         finishInCloud = english || (InCloud && !accountBusy);
-        if (!finishInCloud && !local.IsReady)
+        if (!finishInCloud && !ModelReady)
         {
             overlay.Show(PillState.Error, Get("dictation.localModelMissing"));
             RecordDiagnosticError("local_model_missing");
@@ -666,7 +733,7 @@ internal sealed class VoiceTray : ApplicationContext
             if (usedCloud)
             {
                 try { (text, _) = await cloud.TranscribeAsync(audio, english, closing.Token); }
-                catch (ServiceError failure) when (failure.Status == HttpStatusCode.PaymentRequired && local.IsReady)
+                catch (ServiceError failure) when (failure.Status == HttpStatusCode.PaymentRequired && ModelReady)
                 {
                     RecordDiagnosticError("http_402");
                     usedCloud = false;
@@ -687,7 +754,7 @@ internal sealed class VoiceTray : ApplicationContext
                 if (Settings.AutoEnter(action) && ChatApps.Contains(Native.ProcessName(target.Window) ?? ""))
                 {
                     await Task.Delay(80);
-                    if (Native.Foreground() == target) Native.EnterKeystroke();
+                    if (Native.SameWindow(target, Native.Foreground())) Native.EnterKeystroke();
                 }
                 overlay.Show(PillState.Done);
             }
@@ -751,7 +818,9 @@ internal sealed class VoiceTray : ApplicationContext
         }
     }
 
-    /// Streaming result when every chunk succeeded, otherwise one auto-detected {ko, en} decode of the full audio.
+    /// Streaming result when every chunk succeeded, otherwise one decode of the full audio.
+    /// If opt-in Cohere Beta hits a native failure, transparently disables it for this session and
+    /// falls back to the default Whisper engine on the same audio so no dictation is lost.
     private async Task<string> RecognizeLocalAsync(byte[] audio, LocalStreamingSession? session, VoiceAction action)
     {
         var progress = new Progress<int>(overlay.SetProgress);
@@ -759,7 +828,20 @@ internal sealed class VoiceTray : ApplicationContext
             return TextCleanup.Finish(streamed);
         var engine = Engine;
         string language = LocalSpeech.ResolveActionLanguage(action);
-        return await Task.Run(() => engine.TranscribeAsync(audio, language, progress, closing.Token), closing.Token);
+        try
+        {
+            return await Task.Run(() => engine.TranscribeAsync(audio, language, progress, closing.Token), closing.Token);
+        }
+        catch (Exception error) when (ReferenceEquals(engine, cohere) && IsCohereNativeFailure(error))
+        {
+            cohereDisabledForSession = true;
+            RecordDiagnosticError("cohere_fallback");
+            Notify("model.cohere.fallback", alert: true);
+            invoker.BeginInvoke(() => Changed?.Invoke());
+            var fallback = WhisperEngine;
+            if (!fallback.IsReady) throw;
+            return await Task.Run(() => fallback.TranscribeAsync(audio, language, progress, closing.Token), closing.Token);
+        }
     }
 
     // Tray menu -----------------------------------------------------------------------------
@@ -783,7 +865,7 @@ internal sealed class VoiceTray : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         if (IsPro) menu.Items.Add(Get(InCloud ? "mode.switch.toLocal" : "mode.switch.toProCloud"), null, (_, _) => SetMode(!InCloud));
         else menu.Items.Add(Get("mode.status.freeLocalUpgrade"), null, async (_, _) => await UpgradeAsync());
-        if (!InCloud && !local.IsReady && !local.IsDownloading) menu.Items.Add(Get("menu.downloadLocalModel"), null, async (_, _) => await DownloadAsync());
+        if (!InCloud && !ModelReady && !local.IsDownloading) menu.Items.Add(Get("menu.downloadLocalModel"), null, async (_, _) => await DownloadAsync());
         menu.Items.Add(new ToolStripSeparator());
         var copy = menu.Items.Add(Get("menu.recent.copyLatest"), null, (_, _) => CopyLast());
         copy.Enabled = LastText is not null;
@@ -841,6 +923,7 @@ internal sealed class VoiceTray : ApplicationContext
     {
         if (disposing)
         {
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             hangWatchdog.Dispose();
             retentionTimer.Dispose();
             duration.Dispose();
@@ -854,12 +937,84 @@ internal sealed class VoiceTray : ApplicationContext
             overlay.Dispose();
             invoker.Dispose();
             // The process exits after the message loop. A native decode may still be returning after cancellation.
-            if (!busy) { local.Dispose(); turbo.Dispose(); }
+            if (!busy) { local.Dispose(); turbo.Dispose(); cohere.Dispose(); }
             downloads.Dispose();
             api.Dispose();
             closing.Dispose();
         }
         base.Dispose(disposing);
+    }
+}
+
+/// Tracks main-thread responsiveness while suppressing false-positive hangs across Windows sleep/Modern Standby.
+internal sealed class HangWatchdogTracker
+{
+    internal const double HangThresholdSeconds = 9.0;
+    internal const double SuspendGapSeconds = 15.0;
+
+    private readonly object gate = new();
+    private double lastPongSeconds;
+    private double lastTickSeconds;
+    private bool isSleeping;
+    private bool reported;
+
+    internal HangWatchdogTracker(double initialSeconds)
+    {
+        lastPongSeconds = initialSeconds;
+        lastTickSeconds = initialSeconds;
+    }
+
+    internal void RecordPong(double nowSeconds)
+    {
+        lock (gate)
+        {
+            lastPongSeconds = nowSeconds;
+        }
+    }
+
+    internal void OnSuspend(double nowSeconds)
+    {
+        lock (gate)
+        {
+            isSleeping = true;
+            lastPongSeconds = nowSeconds;
+            lastTickSeconds = nowSeconds;
+        }
+    }
+
+    internal void OnResume(double nowSeconds)
+    {
+        lock (gate)
+        {
+            isSleeping = false;
+            lastPongSeconds = nowSeconds;
+            lastTickSeconds = nowSeconds;
+        }
+    }
+
+    internal bool ShouldReportHang(double nowSeconds)
+    {
+        lock (gate)
+        {
+            double tickGap = nowSeconds - lastTickSeconds;
+            lastTickSeconds = nowSeconds;
+            if (isSleeping)
+            {
+                lastPongSeconds = nowSeconds;
+                return false;
+            }
+            if (tickGap > SuspendGapSeconds)
+            {
+                lastPongSeconds = nowSeconds;
+                return false;
+            }
+            if (!reported && (nowSeconds - lastPongSeconds) > HangThresholdSeconds)
+            {
+                reported = true;
+                return true;
+            }
+            return false;
+        }
     }
 }
 
