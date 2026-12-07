@@ -1,4 +1,9 @@
 using System.Buffers.Binary;
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Xunit;
 
 namespace SundayVoice.Tests;
@@ -244,5 +249,456 @@ public sealed class DictationTests
         Assert.True(LocalSpeech.ShouldUseMixedPrompt(LocalModel.Turbo, "ko"));
         Assert.False(LocalSpeech.ShouldUseMixedPrompt(LocalModel.Turbo, "en"));
         Assert.False(LocalSpeech.ShouldUseMixedPrompt(LocalModel.Base, "ko"));
+    }
+
+    [Fact]
+    public void TargetMatchesAllowsZeroFocusAndSameWindowFocusShiftWhileGuardingPasswords()
+    {
+        var chromiumStart = new Native.Target(Window: 100, Focus: 0, Thread: 1);
+        var chromiumNow = new Native.Target(Window: 100, Focus: 0, Thread: 1);
+        Assert.True(Paste.TargetMatches(chromiumStart, chromiumNow, _ => false));
+
+        var imeStart = new Native.Target(Window: 200, Focus: 201, Thread: 2);
+        var imeShifted = new Native.Target(Window: 200, Focus: 202, Thread: 2);
+        Assert.True(Paste.TargetMatches(imeStart, imeShifted, _ => false));
+
+        var switchedApp = new Native.Target(Window: 300, Focus: 301, Thread: 3);
+        Assert.False(Paste.TargetMatches(imeStart, switchedApp, _ => false));
+        Assert.False(Paste.TargetMatches(default, chromiumNow, _ => false));
+
+        Assert.False(Paste.TargetMatches(imeStart, imeShifted, t => t.Focus == 201));
+        Assert.False(Paste.TargetMatches(imeStart, imeShifted, t => t.Focus == 202));
+    }
+
+    [Fact]
+    public void HangWatchdogSuppressesSleepAndDetectsGenuineUiStall()
+    {
+        var tracker = new HangWatchdogTracker(0.0);
+
+        // Normal responsive ticks
+        Assert.False(tracker.ShouldReportHang(5.0));
+        tracker.RecordPong(5.1);
+        Assert.False(tracker.ShouldReportHang(10.0));
+        tracker.RecordPong(10.1);
+
+        // Explicit sleep + resume across 120s must not report hang
+        tracker.OnSuspend(12.0);
+        Assert.False(tracker.ShouldReportHang(132.0));
+        tracker.OnResume(132.0);
+        Assert.False(tracker.ShouldReportHang(137.0));
+        tracker.RecordPong(137.1);
+
+        // Modern Standby S0ix timer gap (>15s without explicit Suspend) must not report hang
+        Assert.False(tracker.ShouldReportHang(200.0));
+        Assert.False(tracker.ShouldReportHang(205.0));
+
+        // Genuine UI stall (no pong since 200.0, normal 5s ticks at 205 and 210 -> elapsed 10s > 9s)
+        Assert.True(tracker.ShouldReportHang(210.0));
+        // Deduplicated to at most once per session
+        Assert.False(tracker.ShouldReportHang(215.0));
+    }
+
+    [Fact]
+    public void ShortcutHooksKeepArrivingModifierWhenGetAsyncKeyStateLagsInLowLevelHook()
+    {
+        var osDown = new HashSet<int>();
+        var events = new List<string>();
+        int menuSuppressed = 0;
+
+        using var hooks = new ShortcutHooks(
+            key => osDown.Contains((int)key),
+            () => menuSuppressed++,
+            () => new Native.Target(10, 20, 30),
+            installHooks: false)
+        {
+            Bindings =
+            [
+                (VoiceAction.Dictate, Shortcut.DefaultDictate),
+                (VoiceAction.English, Shortcut.DefaultEnglish),
+            ]
+        };
+        hooks.Pressed += (action, _) => events.Add($"press:{action}");
+        hooks.Released += action => events.Add($"release:{action}");
+
+        // Simulate real WH_KEYBOARD_LL timing: GetAsyncKeyState updates ONLY AFTER the hook returns.
+        // 1) Press Left Ctrl (0xA2)
+        Assert.False(hooks.HandleKey(0xA2, down: true, up: false));
+        osDown.Add(0xA2);
+        Assert.False(hooks.IsArmed);
+
+        // 2) Press Left Win (0x5B) -> Ctrl is down in OS state, Win is not yet down in OS state.
+        Assert.False(hooks.HandleKey(0x5B, down: true, up: false));
+        osDown.Add(0x5B);
+        Assert.True(hooks.IsArmed);
+
+        // 3) 180ms hold timer fires -> starts dictation
+        hooks.FireHoldForTest();
+        Assert.Equal(["press:Dictate"], events);
+        Assert.Equal(1, menuSuppressed);
+
+        // 4) Release Left Win (0x5B) while OS state still lags as down -> stops immediately without re-adding
+        Assert.False(hooks.HandleKey(0x5B, down: false, up: true));
+        osDown.Remove(0x5B);
+        Assert.Equal(["press:Dictate", "release:Dictate"], events);
+
+        // 5) Release Left Ctrl (0xA2) while OS state still lags as down -> stays disarmed
+        Assert.False(hooks.HandleKey(0xA2, down: false, up: true));
+        osDown.Remove(0xA2);
+        Assert.False(hooks.IsArmed);
+    }
+
+    [Fact]
+    public void ShortcutHooksSupportSingleModifierHoldAndModifierPlusKeyCombosUnderHookLag()
+    {
+        var osDown = new HashSet<int>();
+        var events = new List<string>();
+
+        using var hooks = new ShortcutHooks(
+            key => osDown.Contains((int)key),
+            () => { },
+            () => new Native.Target(10, 20, 30),
+            installHooks: false)
+        {
+            Bindings =
+            [
+                (VoiceAction.Dictate, new Shortcut(Mods.RightCtrl, 0, 0)),
+                (VoiceAction.English, new Shortcut(Mods.Alt, 0x51, 0)), // Alt + Q
+            ]
+        };
+        hooks.Pressed += (action, _) => events.Add($"press:{action}");
+        hooks.Released += action => events.Add($"release:{action}");
+
+        // Single modifier hold (Right Ctrl = 0xA3) must arm immediately on first keydown, before key repeat.
+        Assert.False(hooks.HandleKey(0xA3, down: true, up: false));
+        osDown.Add(0xA3);
+        Assert.True(hooks.IsArmed);
+        hooks.FireHoldForTest();
+        Assert.Equal(["press:Dictate"], events);
+        Assert.False(hooks.HandleKey(0xA3, down: false, up: true));
+        osDown.Remove(0xA3);
+        Assert.Equal(["press:Dictate", "release:Dictate"], events);
+
+        // Modifier + key combo (Alt + Q): Left Alt (0xA4) must survive Arm/Prune so Q sees Mods.Alt.
+        Assert.False(hooks.HandleKey(0xA4, down: true, up: false));
+        osDown.Add(0xA4);
+        Assert.True(hooks.HandleKey(0x51, down: true, up: false)); // Q swallowed and starts English
+        osDown.Add(0x51);
+        Assert.Equal(["press:Dictate", "release:Dictate", "press:English"], events);
+        Assert.True(hooks.HandleKey(0x51, down: false, up: true));
+        osDown.Remove(0x51);
+        Assert.False(hooks.HandleKey(0xA4, down: false, up: true));
+        osDown.Remove(0xA4);
+        Assert.Equal(["press:Dictate", "release:Dictate", "press:English", "release:English"], events);
+    }
+
+    [Fact]
+    public void ShortcutHooksPruneStaleModifierWhenKeyUpWasLost()
+    {
+        var osDown = new HashSet<int>();
+        var events = new List<string>();
+
+        using var hooks = new ShortcutHooks(
+            key => osDown.Contains((int)key),
+            () => { },
+            () => new Native.Target(10, 20, 30),
+            installHooks: false)
+        {
+            Bindings = [(VoiceAction.Dictate, Shortcut.DefaultDictate)]
+        };
+        hooks.Pressed += (action, _) => events.Add($"press:{action}");
+
+        // Ctrl pressed, then WM_KEYUP lost (e.g. UAC) so osDown no longer contains Ctrl.
+        hooks.HandleKey(0xA2, down: true, up: false);
+        osDown.Add(0xA2);
+        osDown.Remove(0xA2); // lost key-up
+
+        // Pressing Win alone must prune stale Ctrl and NOT arm Ctrl+Win.
+        hooks.HandleKey(0x5B, down: true, up: false);
+        osDown.Add(0x5B);
+        Assert.False(hooks.IsArmed);
+        hooks.FireHoldForTest();
+        Assert.Empty(events);
+    }
+
+    [Fact]
+    public void CohereBetaEngineDefaultsOffAndMapsCoarseFallbackDiagnostic()
+    {
+        var settings = new Settings();
+        Assert.Equal("whisper", settings.LocalEngine);
+        Assert.False(settings.UseCohereBeta);
+
+        settings.LocalEngine = "cohere_beta";
+        Assert.True(settings.UseCohereBeta);
+
+        Assert.Equal("cohere_fallback", Settings.CoarseErrorCode("cohere_fallback"));
+    }
+
+    [Fact]
+    public void CrispAsrAbiStructAndPinnedChecksumsMatchContract()
+    {
+        // crispasr_open_params_v1 (v2): 6 ints + int reserved[6] = 48 bytes exact.
+        Assert.Equal(48, Marshal.SizeOf<CrispAsrNative.OpenParamsV2>());
+        var p = CrispAsrNative.OpenParamsV2.Create(threads: 6, useGpu: true);
+        Assert.Equal(2, p.AbiVersion);
+        Assert.Equal(6, p.Threads);
+        Assert.Equal(1, p.UseGpu);
+        Assert.Equal(0, p.Verbosity);
+        Assert.Equal(1, p.FlashAttn);
+        Assert.Equal(-1, p.GpuLayers);
+
+        Assert.Equal(504_498_240, CohereModel.NanoQ8.Bytes);
+        Assert.Equal(64, CohereModel.NanoQ8.Sha256.Length);
+        Assert.Equal(5, CrispAsrRuntime.Vulkan.Binaries.Count);
+        Assert.Equal(4, CrispAsrRuntime.Cpu.Binaries.Count);
+        // Never ship CrispASR's duplicate whisper.dll alias (avoids collision with Whisper.net).
+        Assert.DoesNotContain(CrispAsrRuntime.Vulkan.Binaries, b => b.FileName.Equals("whisper.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(CrispAsrRuntime.Cpu.Binaries, b => b.FileName.Equals("whisper.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.All(CrispAsrRuntime.Vulkan.Binaries, b => Assert.Equal(64, b.Sha256.Length));
+        Assert.All(CrispAsrRuntime.Cpu.Binaries, b => Assert.Equal(64, b.Sha256.Length));
+    }
+
+    [Fact]
+    public void CrispAsrArchiveExtractionVerifiesChecksumsAndBlocksTraversal()
+    {
+        string temp = Path.Combine(Path.GetTempPath(), "sv-crisp-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            byte[] payload = Encoding.UTF8.GetBytes("synthetic-crispasr-binary-payload");
+            string sha = Convert.ToHexString(SHA256.HashData(payload));
+            var expected = new[] { new PinnedBinary("crispasr.dll", payload.Length, sha) };
+
+            string archive = Path.Combine(temp, "runtime.tar.gz");
+            WriteTarGz(archive, [
+                ("libcrispasr-win/bin/crispasr.dll", payload),
+                ("libcrispasr-win/bin/whisper.dll", Encoding.UTF8.GetBytes("ignored-alias")),
+                ("../evil.dll", Encoding.UTF8.GetBytes("must-not-extract")),
+            ]);
+
+            string okDir = Path.Combine(temp, "ok");
+            Directory.CreateDirectory(okDir);
+            CohereLocalSpeech.ExtractAndVerifyBinaries(archive, okDir, expected);
+            Assert.True(File.Exists(Path.Combine(okDir, "crispasr.dll")));
+            Assert.False(File.Exists(Path.Combine(okDir, "whisper.dll")));
+            Assert.False(File.Exists(Path.Combine(temp, "evil.dll")));
+
+            // Corrupt checksum must be rejected.
+            string badDir = Path.Combine(temp, "bad");
+            Directory.CreateDirectory(badDir);
+            var wrongHash = new[] { new PinnedBinary("crispasr.dll", payload.Length, new string('0', 64)) };
+            Assert.Throws<InvalidDataException>(() => CohereLocalSpeech.ExtractAndVerifyBinaries(archive, badDir, wrongHash));
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task CohereLocalSpeechFallsBackFromVulkanToCpuGuardsSilenceAndStreams()
+    {
+        string temp = Path.Combine(Path.GetTempPath(), "sv-cohere-unit-" + Guid.NewGuid().ToString("N"));
+        string modelsDir = Path.Combine(temp, "models");
+        string enginesDir = Path.Combine(temp, "engines");
+        string vkDir = Path.Combine(enginesDir, "vulkan");
+        Directory.CreateDirectory(modelsDir);
+        Directory.CreateDirectory(vkDir);
+        try
+        {
+            var fakeModel = new CohereModel("nano.gguf", new string('A', 64), 16, "Cohere Transcribe 2 Nano", "https://example.invalid/nano.gguf");
+            File.WriteAllBytes(Path.Combine(modelsDir, fakeModel.File), new byte[16]);
+            foreach (var bin in CrispAsrRuntime.Vulkan.Binaries)
+            {
+                using var fs = File.Create(Path.Combine(vkDir, bin.FileName));
+                fs.SetLength(bin.Bytes);
+            }
+
+            var calls = new List<(bool UseGpu, string? Lang)>();
+            var fakeBackend = new FakeCrispBackend(
+                hasVulkan: true,
+                onOpen: useGpu =>
+                {
+                    calls.Add((useGpu, null));
+                    // Simulate Vulkan init failing, forcing automatic CPU fallback.
+                    return useGpu ? null : new FakeCrispSession((pcm, lang) =>
+                    {
+                        calls.Add((false, lang));
+                        return "  음, 내일 3시에 오늘 Meeting 확인해 줘.  ";
+                    });
+                });
+
+            using var http = new HttpClient();
+            using var cohere = new CohereLocalSpeech(http, fakeModel, modelsDir, enginesDir, cpuOnly: false, backend: fakeBackend);
+            Assert.True(cohere.IsReady);
+            Assert.Equal("auto", CohereLocalSpeech.MapLanguage("auto"));
+            Assert.Equal("auto", CohereLocalSpeech.MapLanguage("ko"));
+            Assert.Equal("en", CohereLocalSpeech.MapLanguage("en"));
+
+            // Pure silence is rejected before calling native CrispASR (guards short-silence hallucinations).
+            Assert.Equal("", await cohere.TranscribeAsync(Quiet(1.0), "auto", null, default));
+            Assert.Empty(calls);
+
+            // Real speech tries Vulkan first, falls back to CPU, strips filler, and formats Korean time.
+            string text = await cohere.TranscribeAsync(Tone(1.0), "auto", null, default);
+            Assert.Equal("내일 3시에 오늘 Meeting 확인해 줘.", text);
+            Assert.Equal("CPU", cohere.ActiveDevice);
+            Assert.Contains("CPU", cohere.EngineName);
+            Assert.Equal([(true, null), (false, null), (false, "auto")], calls);
+
+            // Streaming chunker works seamlessly over ILocalTranscriber.
+            var streaming = new LocalStreamingSession(cohere, "en", default);
+            byte[] longSpeech = [.. Tone(10.5), .. Quiet(0.4), .. Tone(1.5)];
+            streaming.Append(longSpeech, longSpeech.Length);
+            string? streamed = await streaming.FinishAsync(null);
+            Assert.NotNull(streamed);
+            Assert.Contains("Meeting", streamed);
+            Assert.Contains(calls, c => c.Lang == "en");
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task LiveCohereCrispAsrIntegrationWhenEnabled()
+    {
+        if (Environment.GetEnvironmentVariable("SV_LIVE_CRISPASR_TEST") != "1") return;
+        string modelsDir = Environment.GetEnvironmentVariable("SV_LIVE_MODELS_DIR")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "crispasr");
+        string fixturesDir = Environment.GetEnvironmentVariable("SV_LIVE_FIXTURES_DIR") ?? "";
+        string reportPath = Environment.GetEnvironmentVariable("SV_LIVE_REPORT_PATH") ?? "";
+        bool cpuOnly = Environment.GetEnvironmentVariable("SV_LIVE_CPU_ONLY") == "1";
+
+        // Verify Whisper.net runtime options coexist with CrispASR in the same .NET 10 process.
+        LocalSpeech.ConfigureRuntime();
+
+        using var proc = System.Diagnostics.Process.GetCurrentProcess();
+        long wsBefore = proc.WorkingSet64;
+        long privBefore = proc.PrivateMemorySize64;
+
+        using var http = new HttpClient();
+        using var cohere = new CohereLocalSpeech(http, CohereModel.NanoQ8, modelsDir, cpuOnly: cpuOnly);
+        Assert.True(cohere.IsReady, $"Cohere runtime or model not ready (model={cohere.IsModelReady}, runtime={cohere.IsRuntimeReady})");
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await cohere.PrewarmAsync("auto", default);
+        double prewarmMs = sw.Elapsed.TotalMilliseconds;
+        Assert.True(cohere.Prewarmed);
+        Assert.Equal(cpuOnly ? "CPU" : "Vulkan", cohere.ActiveDevice);
+
+        proc.Refresh();
+        long wsLoaded = proc.WorkingSet64;
+        long privLoaded = proc.PrivateMemorySize64;
+
+        byte[] LoadFixture48k(string name)
+        {
+            byte[] wav = File.ReadAllBytes(Path.Combine(fixturesDir, name));
+            // 16 kHz mono Int16 WAV (44-byte header) upsampled 3x to 48 kHz mono Int16 (Sunday Voice capture rate).
+            int samples16k = (wav.Length - 44) / 2;
+            byte[] pcm48k = new byte[samples16k * 3 * 2];
+            for (int i = 0; i < samples16k; i++)
+            {
+                short s = BinaryPrimitives.ReadInt16LittleEndian(wav.AsSpan(44 + i * 2));
+                int dst = i * 6;
+                BinaryPrimitives.WriteInt16LittleEndian(pcm48k.AsSpan(dst), s);
+                BinaryPrimitives.WriteInt16LittleEndian(pcm48k.AsSpan(dst + 2), s);
+                BinaryPrimitives.WriteInt16LittleEndian(pcm48k.AsSpan(dst + 4), s);
+            }
+            return pcm48k;
+        }
+
+        byte[] namesPcm = LoadFixture48k("names_fixture.wav");
+        byte[] mixedPcm = LoadFixture48k("mixed_fixture.wav");
+        byte[] silencePcm = LoadFixture48k("silence_5s.wav");
+
+        sw.Restart();
+        string namesOut = await cohere.TranscribeAsync(namesPcm, "en", null, default);
+        double namesMs = sw.Elapsed.TotalMilliseconds;
+        Assert.Contains("42", namesOut, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Lauren", namesOut, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Sunday", namesOut, StringComparison.OrdinalIgnoreCase);
+
+        sw.Restart();
+        string mixedOut = await cohere.TranscribeAsync(mixedPcm, "auto", null, default);
+        double mixedMs = sw.Elapsed.TotalMilliseconds;
+        Assert.True(TextCleanup.IsSupported(mixedOut));
+        Assert.True(mixedOut.Length >= 10);
+
+        sw.Restart();
+        string silenceOut = await cohere.TranscribeAsync(silencePcm, "auto", null, default);
+        double silenceMs = sw.Elapsed.TotalMilliseconds;
+        Assert.Equal("", silenceOut);
+
+        // 10 consecutive runs to check steady-state latency and memory leak stability.
+        proc.Refresh();
+        long wsLoopStart = proc.WorkingSet64;
+        var loopMs = new List<double>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            sw.Restart();
+            string r = await cohere.TranscribeAsync(namesPcm, "en", null, default);
+            loopMs.Add(sw.Elapsed.TotalMilliseconds);
+            Assert.Contains("Lauren", r, StringComparison.OrdinalIgnoreCase);
+        }
+        proc.Refresh();
+        long wsLoopEnd = proc.WorkingSet64;
+        long privLoopEnd = proc.PrivateMemorySize64;
+        loopMs.Sort();
+
+        if (!string.IsNullOrEmpty(reportPath))
+        {
+            var metrics = new
+            {
+                cpuOnly,
+                activeDevice = cohere.ActiveDevice,
+                engineName = cohere.EngineName,
+                prewarmMs = Math.Round(prewarmMs, 1),
+                namesFirstMs = Math.Round(namesMs, 1),
+                mixedMs = Math.Round(mixedMs, 1),
+                silenceMs = Math.Round(silenceMs, 1),
+                steadyP50Ms = Math.Round(loopMs[loopMs.Count / 2], 1),
+                steadyMaxMs = Math.Round(loopMs[^1], 1),
+                wsBeforeMb = Math.Round(wsBefore / (1024.0 * 1024.0), 1),
+                wsLoadedMb = Math.Round(wsLoaded / (1024.0 * 1024.0), 1),
+                wsLoopEndMb = Math.Round(wsLoopEnd / (1024.0 * 1024.0), 1),
+                ws10xDeltaMb = Math.Round((wsLoopEnd - wsLoopStart) / (1024.0 * 1024.0), 1),
+                privBeforeMb = Math.Round(privBefore / (1024.0 * 1024.0), 1),
+                privLoadedMb = Math.Round(privLoaded / (1024.0 * 1024.0), 1),
+                privLoopEndMb = Math.Round(privLoopEnd / (1024.0 * 1024.0), 1),
+                namesPass = true,
+                mixedPass = true,
+                silencePass = true,
+            };
+            File.WriteAllText(reportPath, System.Text.Json.JsonSerializer.Serialize(metrics, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+    }
+
+    private static void WriteTarGz(string path, IEnumerable<(string Name, byte[] Data)> entries)
+    {
+        using var fs = File.Create(path);
+        using var gz = new GZipStream(fs, CompressionLevel.Fastest);
+        using var writer = new TarWriter(gz, TarEntryFormat.Pax);
+        foreach (var (name, data) in entries)
+        {
+            var entry = new PaxTarEntry(TarEntryType.RegularFile, name)
+            {
+                DataStream = new MemoryStream(data),
+            };
+            writer.WriteEntry(entry);
+        }
+    }
+
+    private sealed class FakeCrispBackend(bool hasVulkan, Func<bool, ICrispAsrSession?> onOpen) : ICrispAsrBackend
+    {
+        public bool HasVulkanLoader => hasVulkan;
+        public ICrispAsrSession? TryOpen(string libraryDirectory, string modelPath, int threads, bool useGpu) => onOpen(useGpu);
+    }
+
+    private sealed class FakeCrispSession(Func<float[], string, string> transcribe) : ICrispAsrSession
+    {
+        public string BackendName => "cohere_v2";
+        public string Transcribe(float[] pcm16k, string language) => transcribe(pcm16k, language);
+        public void Dispose() { }
     }
 }

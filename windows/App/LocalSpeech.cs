@@ -6,6 +6,17 @@ using Whisper.net.Logger;
 
 namespace SundayVoice;
 
+internal interface ILocalTranscriber : IDisposable
+{
+    string EngineName { get; }
+    bool IsReady { get; }
+    bool IsDownloading { get; }
+    bool Prewarmed { get; }
+    Task DownloadAsync(IProgress<int> progress, CancellationToken cancellation);
+    Task PrewarmAsync(string language, CancellationToken cancellation);
+    Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation);
+}
+
 /// A checksum-pinned whisper.cpp model from ggerganov/whisper.cpp on Hugging Face.
 internal sealed record LocalModel(string File, string Sha256, long Bytes, string Name, bool FlashAttention, bool MixedPrompt = false)
 {
@@ -21,12 +32,13 @@ internal sealed record LocalModel(string File, string Sha256, long Bytes, string
     internal string Url => $"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{File}";
 }
 
-internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, string? folder = null, bool cpuOnly = false) : IDisposable
+internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, string? folder = null, bool cpuOnly = false) : ILocalTranscriber
 {
     private readonly LocalModel model = choice ?? LocalModel.Base;
     private readonly Dictionary<string, WhisperProcessor> processors = [];
     private IProgress<int>? currentProgress;
     internal LocalModel Choice => model;
+    public string EngineName => model.Name;
     private string Model => Path.Combine(folder ?? Path.Combine(Settings.Folder, "models"), model.File);
     private string ModelUrl => model.Url;
     internal string ModelPath => Model;
@@ -35,13 +47,13 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
     private readonly SemaphoreSlim gate = new(1, 1);
     private WhisperFactory? factory;
 
-    internal bool IsReady => new FileInfo(Model) is { Exists: true } info && info.Length == ModelBytes;
-    internal bool Prewarmed { get; private set; }
-    internal bool IsDownloading { get; private set; }
+    public bool IsReady => new FileInfo(Model) is { Exists: true } info && info.Length == ModelBytes;
+    public bool Prewarmed { get; private set; }
+    public bool IsDownloading { get; private set; }
     internal static void ConfigureRuntime() => RuntimeOptions.RuntimeLibraryOrder =
         [RuntimeLibrary.Vulkan, RuntimeLibrary.Cpu, RuntimeLibrary.CpuNoAvx];
 
-    internal async Task DownloadAsync(IProgress<int> progress, CancellationToken cancellation)
+    public async Task DownloadAsync(IProgress<int> progress, CancellationToken cancellation)
     {
         if (IsReady || IsDownloading) return;
         IsDownloading = true;
@@ -106,7 +118,7 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
     internal static bool ShouldUseMixedPrompt(LocalModel choice, string language) =>
         choice.MixedPrompt && string.Equals(language, "ko", StringComparison.OrdinalIgnoreCase);
 
-    internal Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation) =>
+    public Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation) =>
         TranscribePinnedAsync(audio, language, progress, cancellation);
 
     /// Restricted {ko, en} language detection for "auto" (original / as spoken) followed by one
@@ -165,7 +177,7 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
 
     /// Loads the model and runs a 1 s silent inference so the first real dictation does not pay
     /// for model load and GPU kernel setup (Mac 0.3.40 prewarm).
-    internal async Task PrewarmAsync(string language, CancellationToken cancellation)
+    public async Task PrewarmAsync(string language, CancellationToken cancellation)
     {
         if (!IsReady || Prewarmed) return;
         await gate.WaitAsync(cancellation);

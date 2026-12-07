@@ -27,6 +27,8 @@ internal sealed class Settings
     public bool RetentionD7Sent { get; set; }
     /// Release update channel: "stable" (default) or "beta".
     public string UpdateChannel { get; set; } = "stable";
+    /// Local speech engine: "whisper" (default/fallback) or "cohere_beta" (opt-in Cohere Transcribe 2 Nano).
+    public string LocalEngine { get; set; } = "whisper";
 
     public bool PreferCloud { get; set; }
     public int MouseButton { get; set; }
@@ -44,6 +46,7 @@ internal sealed class Settings
     public string? LastVersion { get; set; }
 
     internal string NormalizedChannel => string.Equals(UpdateChannel, "beta", StringComparison.OrdinalIgnoreCase) ? "beta" : "stable";
+    internal bool UseCohereBeta => string.Equals(LocalEngine, "cohere_beta", StringComparison.OrdinalIgnoreCase);
 
     /// Enables default-ON anonymous diagnostics once on new installs and upgrades (unless the user already made an explicit choice).
     /// Returns true once when a one-time non-blocking notice should be displayed.
@@ -96,6 +99,7 @@ internal sealed class Settings
         if (code.Contains("quota")) return "quota_exceeded";
         if (code.Contains("subscription")) return "subscription_required";
         if (code.Contains("secure_field")) return "secure_field";
+        if (code.Contains("cohere_fallback")) return "cohere_fallback";
         if (code.Contains("update_check")) return "update_check_failed";
         if (code.Contains("network") || code.Contains("timeout") || code.Contains("connection")) return "network";
         if (code.Contains("client_error")) return "client_error";

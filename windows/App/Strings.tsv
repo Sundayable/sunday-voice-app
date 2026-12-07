@@ -143,6 +143,15 @@ mode.status.freeLocalUpgrade	Using Free Local Mode · Upgrade to Pro	무료 로�
 mode.status.proCloud	Using Pro Cloud Mode	Pro 클라우드 모드로 쓰는 중
 mode.switch.toLocal	Switch to Free Local Mode	무료 로컬 모드로 전환
 mode.switch.toProCloud	Switch to Pro Cloud Mode	Pro 클라우드 모드로 전환
+model.cohere.badge	Beta	베타
+model.cohere.body	Faster offline Korean and English dictation powered by Cohere Transcribe 2 Nano (Apache 2.0) via CrispASR — runs fast on Vulkan GPUs and standard CPUs alike. Whisper stays installed as your default and automatic fallback.	Cohere Transcribe 2 Nano(Apache 2.0)와 CrispASR로 한국어·영어를 더 빠르게 오프라인 인식해요. Vulkan GPU는 물론 일반 CPU에서도 빠르게 작동하며, 기존 Whisper 엔진은 기본값이자 자동 백업으로 그대로 유지돼요.
+model.cohere.download	Download Beta engine (~{0} MB)	베타 엔진 다운로드 (약 {0} MB)
+model.cohere.downloading	Downloading Cohere Transcribe 2 Nano (Beta)… {0}%	Cohere Transcribe 2 Nano(베타) 다운로드 중… {0}%
+model.cohere.fallback	Cohere Beta couldn't start on this PC — switched back to Whisper automatically.	이 PC에서 Cohere 베타 엔진을 시작하지 못해 기존 Whisper 엔진으로 자동 전환했어요.
+model.cohere.ready	Cohere Transcribe 2 Nano (Beta) is ready.	Cohere Transcribe 2 Nano(베타) 엔진이 준비됐어요.
+model.cohere.title	Cohere Transcribe 2 Nano	Cohere Transcribe 2 Nano
+model.cohere.toggle	Use Cohere Transcribe 2 Nano (Beta)	Cohere Transcribe 2 Nano(베타) 사용
+model.cohere.toggleNote	Turns off anytime to return to Whisper. Uses Vulkan when available and falls back to CPU automatically.	언제든 끄면 기존 Whisper로 바로 돌아가요. Vulkan GPU가 있으면 활용하고 없으면 CPU로 자동 전환해요.
 model.turbo.body	This PC’s graphics card runs Whisper large-v3-turbo fast for better accuracy with mixed Korean and English. It’s a one-time 574 MB download and works fully offline.	이 PC의 그래픽 카드로 Whisper large-v3-turbo를 빠르게 쓸 수 있어 한국어와 영어를 섞어 말할 때도 훨씬 정확해요. 574 MB를 한 번만 다운로드하면 완전히 오프라인으로 작동해요.
 model.turbo.download	Download model (574 MB)	모델 다운로드 (574 MB)
 model.turbo.downloading	Downloading Whisper large-v3-turbo… {0}%	Whisper large-v3-turbo 다운로드 중… {0}%

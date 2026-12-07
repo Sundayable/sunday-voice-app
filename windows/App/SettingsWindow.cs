@@ -13,6 +13,7 @@ internal sealed class SettingsWindow : Form
     private readonly List<NavItem> nav = [];
     private int pane;
     private Label? modelLine;
+    private Label? cohereProgressLine;
     private Label? notice;
 
     internal SettingsWindow(VoiceTray voice, int pane)
@@ -58,8 +59,9 @@ internal sealed class SettingsWindow : Form
 
     private void OnModel(int? percent)
     {
-        if (modelLine is null || modelLine.IsDisposed) return;
-        modelLine.Text = ModelText();
+        if (modelLine is not null && !modelLine.IsDisposed) modelLine.Text = ModelText();
+        if (cohereProgressLine is not null && !cohereProgressLine.IsDisposed && voice.CohereDownloading)
+            cohereProgressLine.Text = Format("model.cohere.downloading", Math.Max(0, voice.CoherePercent ?? 0));
     }
 
     private void OnNotice(string text, bool alert)
@@ -107,6 +109,7 @@ internal sealed class SettingsWindow : Form
         content.Controls.Clear();
         foreach (var control in old) control.Dispose();
         modelLine = null;
+        cohereProgressLine = null;
         var column = Ui.Scroll(new Padding(32, 28, 24, 28));
         notice = Ui.Status(Section);
         switch (pane)
@@ -196,7 +199,7 @@ internal sealed class SettingsWindow : Form
             mode.Controls.Add(modelLine);
             if (!voice.ModelReady && !voice.ModelDownloading)
                 mode.Controls.Add(new BrandButton(Get("mode.general.downloadModel"), ButtonKind.Ghost, async (_, _) => await voice.DownloadAsync()));
-            if (voice.ModelReady && voice.TurboOffered)
+            if (voice.ModelReady && voice.TurboOffered && !voice.CohereActive)
             {
                 var offer = new Card(inner) { Margin = new Padding(0, 6, 0, 4) };
                 offer.Controls.Add(Ui.CardTitle(Get("model.turbo.title"), inner - 34));
@@ -210,6 +213,24 @@ internal sealed class SettingsWindow : Form
                 }
                 mode.Controls.Add(offer);
             }
+            var cohereCard = new Card(inner) { Margin = new Padding(0, 6, 0, 4) };
+            cohereCard.Controls.Add(Ui.Row(Ui.CardTitle(Get("model.cohere.title"), inner - 110), new ModeBadge(Get("model.cohere.badge"), false)));
+            cohereCard.Controls.Add(Ui.Small(Get("model.cohere.body"), inner - 34, size: 9.5f));
+            if (voice.CohereReady)
+            {
+                cohereCard.Controls.Add(Ui.ToggleRow(Get("model.cohere.toggle"), Get("model.cohere.toggleNote"), voice.CohereEnabled, inner - 34, voice.SetLocalEngine));
+            }
+            else if (voice.CohereDownloading)
+            {
+                cohereProgressLine = Ui.Small(Format("model.cohere.downloading", Math.Max(0, voice.CoherePercent ?? 0)), inner - 34, Theme.Text, 9.5f);
+                cohereCard.Controls.Add(cohereProgressLine);
+            }
+            else
+            {
+                if (voice.CoherePercent == -1) cohereCard.Controls.Add(Ui.Small("!  " + Get("ob.localModel.failed"), inner - 34, Theme.Text, 9.5f));
+                cohereCard.Controls.Add(new BrandButton(Format("model.cohere.download", voice.CohereDownloadMb), ButtonKind.Ghost, async (_, _) => await voice.DownloadCohereAsync()));
+            }
+            mode.Controls.Add(cohereCard);
         }
         column.Controls.Add(mode);
 

@@ -96,7 +96,7 @@ internal sealed class LocalStreamingChunker
 
 /// Transcribes committed chunks on a serialized background worker while the user keeps speaking,
 /// so only the tail is left after release. Any chunk error makes the caller fall back to the full audio.
-internal sealed class LocalStreamingSession(LocalSpeech speech, string language, CancellationToken cancellation)
+internal sealed class LocalStreamingSession(ILocalTranscriber speech, string language, CancellationToken cancellation)
 {
     private readonly LocalStreamingChunker chunker = new();
     private readonly object gate = new();
@@ -136,7 +136,7 @@ internal sealed class LocalStreamingSession(LocalSpeech speech, string language,
         {
             if (previous.IsFaulted) { failed = true; return; }
             if (failed || chunk.Length < Audio.MinBytes / 2) return;
-            try { texts.Add(await speech.TranscribePinnedAsync(chunk, language, progress, cancellation)); }
+            try { texts.Add(await speech.TranscribeAsync(chunk, language, progress, cancellation)); }
             catch (OperationCanceledException) { throw; }
             catch (Exception) { failed = true; }
         }, cancellation, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();

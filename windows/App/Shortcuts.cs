@@ -83,6 +83,9 @@ internal sealed class ShortcutHooks : IDisposable
 {
     private const int HoldMilliseconds = 180;
     private static readonly int[] ModifierKeys = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
+    private readonly Func<Keys, bool> isDown;
+    private readonly Action suppressMenu;
+    private readonly Func<Native.Target> foreground;
     private readonly Native.Hook keyboardCallback;
     private readonly Native.Hook mouseCallback;
     private readonly System.Windows.Forms.Timer hold = new() { Interval = HoldMilliseconds };
@@ -105,12 +108,18 @@ internal sealed class ShortcutHooks : IDisposable
     internal event Action<VoiceAction>? Cancelled;
     internal event Action<Shortcut?, bool>? Captured;
 
-    internal ShortcutHooks()
+    internal ShortcutHooks() : this(Native.Down, Native.SuppressMenu, Native.Foreground, installHooks: true) { }
+
+    internal ShortcutHooks(Func<Keys, bool> isDown, Action suppressMenu, Func<Native.Target> foreground, bool installHooks)
     {
+        this.isDown = isDown;
+        this.suppressMenu = suppressMenu;
+        this.foreground = foreground;
         keyboardCallback = Keyboard;
         mouseCallback = Mouse;
         hold.Tick += (_, _) => Fire();
         captureTimeout.Tick += (_, _) => FinishCapture(null, timedOut: true);
+        if (!installHooks) return;
         nint module = Native.GetModuleHandle(null);
         keyboard = Native.SetWindowsHookEx(13, keyboardCallback, module, 0);
         mouse = Native.SetWindowsHookEx(14, mouseCallback, module, 0);
@@ -121,6 +130,7 @@ internal sealed class ShortcutHooks : IDisposable
     }
 
     internal bool Capturing => capturing;
+    internal bool IsArmed => armed is not null;
 
     internal void BeginCapture()
     {
@@ -172,10 +182,14 @@ internal sealed class ShortcutHooks : IDisposable
         return exact ? current == shortcut.Mods : (current & shortcut.Mods) == shortcut.Mods;
     }
 
-    private void Prune()
+    private void Prune(int? arrivingDownKey = null, int? arrivingUpKey = null)
     {
-        modifiers.RemoveWhere(key => !Native.Down((Keys)key));
-        keys.RemoveWhere(key => !Native.Down((Keys)key));
+        // WH_KEYBOARD_LL fires before the kernel updates GetAsyncKeyState for the arriving key.
+        // Never evict the key currently arriving as WM_KEYDOWN, and never re-add one arriving as WM_KEYUP.
+        modifiers.RemoveWhere(key => key != arrivingDownKey && !isDown((Keys)key));
+        keys.RemoveWhere(key => key != arrivingDownKey && !isDown((Keys)key));
+        foreach (int mod in ModifierKeys)
+            if (mod != arrivingUpKey && isDown((Keys)mod)) modifiers.Add(mod);
     }
 
     private nint Keyboard(int code, nint message, nint pointer)
@@ -185,22 +199,27 @@ internal sealed class ShortcutHooks : IDisposable
         if ((data.Flags & 0x10) != 0) return Native.CallNextHookEx(0, code, message, pointer);
         int key = (int)data.Key;
         bool down = message is 0x100 or 0x104, up = message is 0x101 or 0x105;
+        return HandleKey(key, down, up) ? 1 : Native.CallNextHookEx(0, code, message, pointer);
+    }
+
+    internal bool HandleKey(int key, bool down, bool up)
+    {
         bool modifier = ModifierKeys.Contains(key);
-        if (down && !modifier && !keys.Contains(key)) Prune();
-        if (capturing) return CaptureKey(key, down, up, modifier) ? 1 : Native.CallNextHookEx(0, code, message, pointer);
-        if (!down && key == swallowUp) { swallowUp = 0; return 1; }
+        if (down && !modifier && !keys.Contains(key)) Prune(arrivingDownKey: key);
+        if (capturing) return CaptureKey(key, down, up, modifier);
+        if (!down && key == swallowUp) { swallowUp = 0; return true; }
 
         if (modifier)
         {
             if (down) modifiers.Add(key); else if (up) modifiers.Remove(key);
             if (active is { } current && current.Shortcut.ModifierOnly && up && !ChordHeld(current.Shortcut, exact: false)) Stop();
-            else if (active is null) Arm();
-            return Native.CallNextHookEx(0, code, message, pointer);
+            else if (active is null) Arm(arrivingDownKey: down ? key : null, arrivingUpKey: up ? key : null);
+            return false;
         }
 
         if (down)
         {
-            if (active is not null && activeKey == key) return 1;
+            if (active is not null && activeKey == key) return true;
             keys.Add(key);
             if (armed is not null) Disarm();
             if (active is { } current && current.Shortcut.ModifierOnly)
@@ -208,7 +227,7 @@ internal sealed class ShortcutHooks : IDisposable
                 var action = current.Action;
                 active = null;
                 Cancelled?.Invoke(action);
-                return Native.CallNextHookEx(0, code, message, pointer);
+                return false;
             }
             if (active is null)
             {
@@ -218,10 +237,10 @@ internal sealed class ShortcutHooks : IDisposable
                     if (binding.Shortcut.Key != key || binding.Shortcut.Mouse != 0 || binding.Shortcut.Mods != mods || !Allowed(binding.Action)) continue;
                     activeKey = key;
                     Start(binding);
-                    return 1;
+                    return true;
                 }
             }
-            return Native.CallNextHookEx(0, code, message, pointer);
+            return false;
         }
         if (up)
         {
@@ -230,10 +249,10 @@ internal sealed class ShortcutHooks : IDisposable
             {
                 activeKey = 0;
                 Stop();
-                return 1;
+                return true;
             }
         }
-        return Native.CallNextHookEx(0, code, message, pointer);
+        return false;
     }
 
     private bool CaptureKey(int key, bool down, bool up, bool modifier)
@@ -245,7 +264,7 @@ internal sealed class ShortcutHooks : IDisposable
                 modifiers.Add(key);
                 captureModifiers.Add(key);
                 // Mark Win/Alt as used right away so releasing them in any order never opens Start or a menu bar.
-                if (key is 0x5B or 0x5C or 0xA4 or 0xA5 && captureSeen.Add(key)) Native.SuppressMenu();
+                if (key is 0x5B or 0x5C or 0xA4 or 0xA5 && captureSeen.Add(key)) suppressMenu();
                 else captureSeen.Add(key);
                 return false;
             }
@@ -266,17 +285,17 @@ internal sealed class ShortcutHooks : IDisposable
             swallowUp = key;
             Mods mods = Current();
             FinishCapture(new Shortcut(mods, key, 0));
-            if ((mods & (Mods.Win | Mods.Alt)) != 0) Native.SuppressMenu();
+            if ((mods & (Mods.Win | Mods.Alt)) != 0) suppressMenu();
             return true;
         }
         if (up && key == swallowUp) { swallowUp = 0; return true; }
         return true;
     }
 
-    private void Arm()
+    private void Arm(int? arrivingDownKey = null, int? arrivingUpKey = null)
     {
         if (capturing) return;
-        Prune();
+        Prune(arrivingDownKey, arrivingUpKey);
         (VoiceAction, Shortcut)? best = null;
         int bestCount = -1;
         foreach (var binding in Bindings)
@@ -298,6 +317,8 @@ internal sealed class ShortcutHooks : IDisposable
         hold.Stop();
     }
 
+    internal void FireHoldForTest() => Fire();
+
     private void Fire()
     {
         hold.Stop();
@@ -306,7 +327,7 @@ internal sealed class ShortcutHooks : IDisposable
         Prune();
         if (!ChordHeld(binding.Shortcut, exact: true)) return;
         // Pressing a key while Win or Alt is held stops Windows from opening Start or a menu bar on release.
-        Native.SuppressMenu();
+        suppressMenu();
         Start(binding);
     }
 
@@ -350,7 +371,7 @@ internal sealed class ShortcutHooks : IDisposable
     private void Start((VoiceAction Action, Shortcut Shortcut) binding)
     {
         active = binding;
-        Pressed?.Invoke(binding.Action, Native.Foreground());
+        Pressed?.Invoke(binding.Action, foreground());
     }
 
     private void Stop()
