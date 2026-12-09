@@ -2,6 +2,7 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 import DictationEngine
+import LocalMeetingEngine
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
@@ -583,11 +584,16 @@ private struct GeneralPane: View {
 
                         if inLocalMode {
                             Rectangle().fill(Theme.rule(scheme)).frame(height: 1)
+                            let usingCohere = model.activeLocalBackendID == CohereModelVariant.nano8Bit.rawValue
                             if modelReady {
                                 Label {
-                                    Text(verbatim: UILanguage.isKorean
-                                         ? "로컬 음성 모델 준비됨 · Whisper large-v3-turbo"
-                                         : "Local speech model ready · Whisper large-v3-turbo")
+                                    Text(verbatim: usingCohere
+                                         ? (UILanguage.isKorean
+                                            ? "로컬 음성 모델 준비됨 · Cohere Transcribe 2 Nano (8-bit MLX)"
+                                            : "Local speech model ready · Cohere Transcribe 2 Nano (8-bit MLX)")
+                                         : (UILanguage.isKorean
+                                            ? "로컬 음성 모델 준비됨 · Whisper large-v3-turbo"
+                                            : "Local speech model ready · Whisper large-v3-turbo"))
                                         .font(Theme.text(11.5, medium: true))
                                 } icon: {
                                     Image(systemName: "checkmark.circle.fill")
@@ -607,6 +613,56 @@ private struct GeneralPane: View {
                                     Button(L("settings.localDictation.setup"), action: onOpenMeetings)
                                         .buttonStyle(.link).font(Theme.text(11.5))
                                 }
+                            }
+                            if model.isAppleSilicon {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Text(verbatim: UILanguage.isKorean ? "로컬 엔진 (Apple Silicon)" : "Local engine (Apple Silicon)")
+                                            .font(Theme.text(11.5, medium: true))
+                                            .foregroundStyle(Theme.muted(scheme))
+                                        Spacer()
+                                        Picker("", selection: Binding<LocalDictationEnginePreference>(
+                                            get: { model.localDictationEngine },
+                                            set: { model.updateLocalDictationEngine($0) }
+                                        )) {
+                                            Text(UILanguage.isKorean ? "자동 (Cohere 우선)" : "Auto (Cohere first)").tag(LocalDictationEnginePreference.automatic)
+                                            Text("Cohere 2 Nano").tag(LocalDictationEnginePreference.cohereNano)
+                                            Text("WhisperKit").tag(LocalDictationEnginePreference.whisperKit)
+                                        }
+                                        .labelsHidden().frame(width: 170)
+                                    }
+                                    if !model.cohereNanoReady {
+                                        if model.cohereDownloading == .nano8Bit {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                ProgressView(value: min(1, max(0, model.cohereDownloadProgress)))
+                                                    .progressViewStyle(.linear)
+                                                Text(verbatim: UILanguage.isKorean
+                                                     ? "Cohere 2 Nano 다운로드 중 — \(Int((model.cohereDownloadProgress * 100).rounded()))%"
+                                                     : "Downloading Cohere 2 Nano — \(Int((model.cohereDownloadProgress * 100).rounded()))%")
+                                                    .font(Theme.text(11, medium: true)).foregroundStyle(Theme.muted(scheme))
+                                            }
+                                        } else {
+                                            HStack(spacing: 10) {
+                                                Button(UILanguage.isKorean
+                                                       ? "Cohere 2 Nano 받기 (약 565 MB · 11× 빠름)"
+                                                       : "Download Cohere 2 Nano (~565 MB · 11× faster)") {
+                                                    model.downloadCohereModel(.nano8Bit)
+                                                }
+                                                .buttonStyle(GhostButton())
+                                                .disabled(model.localModelDownloading || model.cohereDownloading != nil)
+                                            }
+                                            Text(verbatim: UILanguage.isKorean
+                                                 ? "선택 설치 · SHA-256 무결성 검증 · 여유 공간 1.2 GB 필요 · 미팅 엔진과 모델 공유"
+                                                 : "Explicit download · SHA-256 verified · 1.2 GB free disk needed · shared with Meetings")
+                                                .font(Theme.text(10.5)).foregroundStyle(Theme.muted(scheme))
+                                        }
+                                    }
+                                    if let cErr = model.cohereDownloadError {
+                                        Text(verbatim: cErr).font(Theme.text(11)).foregroundStyle(.red)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .padding(.top, 2)
                             }
                             if let error = model.localModelError {
                                 Text(verbatim: error).font(Theme.text(11.5)).foregroundStyle(.red)

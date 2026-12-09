@@ -148,7 +148,11 @@ struct AnonymousStatsPayload: Codable, Equatable {
 
 @MainActor
 final class AnonymousStats {
-    static let shared = AnonymousStats()
+    static let shared: AnonymousStats = {
+        let stats = AnonymousStats()
+        stats.isEnabled = { AnonymousStats.isLiveTelemetryAllowed() && Prefs.anonymousStatsEnabled }
+        return stats
+    }()
 
     var baseURL: () -> URL? = { AppIdentity.apiBaseURL ?? URL(string: "https://voice.sundayable.com") }
     var isEnabled: () -> Bool = { Prefs.anonymousStatsEnabled }
@@ -166,6 +170,7 @@ final class AnonymousStats {
     var markD7Sent: () -> Void = { Prefs.anonymousStatsD7Sent = true }
     var now: () -> Date = { Date() }
     var sendRequest: (URLRequest) async throws -> Void = { request in
+        guard AnonymousStats.isLiveTelemetryAllowed() else { return }
         let session = URLSession(configuration: .ephemeral)
         _ = try await session.data(for: request)
     }
@@ -183,6 +188,21 @@ final class AnonymousStats {
 
     static func utcDay(_ date: Date = Date()) -> String {
         utcDayFormatter.string(from: date)
+    }
+
+    /// Prevents XCTest, Xcode Previews, and `.dev`/`.testrun`/`-qa` builds from sending live production telemetry.
+    nonisolated static func isLiveTelemetryAllowed(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        if environment["XCTestConfigurationFilePath"] != nil { return false }
+        if environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return false }
+        if let id = bundleID?.lowercased(), !id.isEmpty {
+            if id.hasSuffix(".dev") || id.contains(".testrun") || id.contains("-qa") || id.contains("-audit-") {
+                return false
+            }
+        }
+        return true
     }
 
     /// Coarse macOS version (`macOS 15.4`) — never includes build string, hostname, or device model.
@@ -420,7 +440,7 @@ final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
 
     @MainActor
     func start(localModeProvider: @escaping @MainActor () -> Bool) {
-        guard !started else { return }
+        guard !started, AnonymousStats.isLiveTelemetryAllowed() else { return }
         started = true
         self.localModeProvider = localModeProvider
         MXMetricManager.shared.add(self)
@@ -460,11 +480,35 @@ final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
         watchdogTimer = timer
     }
 
+    nonisolated static let lastIPSCrashDefaultsKey = "anonymousStatsLastIPSCrashAt"
+
+    /// Prevents double-counting the same crash when both local `.ips` scan (immediate on next launch)
+    /// and MetricKit (~24h delayed batch) observe a crash within the same diagnostic window.
+    nonisolated static func shouldReportMetricKitCrash(
+        payloadStart: Date,
+        payloadEnd: Date,
+        lastIPSReportedAt: TimeInterval?,
+        graceSeconds: TimeInterval = 300
+    ) -> Bool {
+        guard let reported = lastIPSReportedAt else { return true }
+        let start = payloadStart.timeIntervalSince1970 - graceSeconds
+        let end = payloadEnd.timeIntervalSince1970 + graceSeconds
+        return !(reported >= start && reported <= end)
+    }
+
     nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        let lastIPSCrash = UserDefaults.standard.object(forKey: Self.lastIPSCrashDefaultsKey) as? Double
         var hasCrash = false
         var hasHang = false
         for payload in payloads {
-            if let crashes = payload.crashDiagnostics, !crashes.isEmpty { hasCrash = true }
+            if let crashes = payload.crashDiagnostics, !crashes.isEmpty,
+               Self.shouldReportMetricKitCrash(
+                   payloadStart: payload.timeStampBegin,
+                   payloadEnd: payload.timeStampEnd,
+                   lastIPSReportedAt: lastIPSCrash
+               ) {
+                hasCrash = true
+            }
             if let hangs = payload.hangDiagnostics, !hangs.isEmpty { hasHang = true }
         }
         guard hasCrash || hasHang else { return }
@@ -503,6 +547,7 @@ final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
             found = true
         }
         if found {
+            UserDefaults.standard.set(latest, forKey: Self.lastIPSCrashDefaultsKey)
             AnonymousStats.shared.recordError("crash", localMode: localModeProvider())
         }
         try? String(latest).write(to: marker, atomically: true, encoding: .utf8)

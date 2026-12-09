@@ -26,6 +26,9 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(AnonymousStats.coarseErrorCode("model_download_failed"), "model_download_failed")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("microphone denied"), "mic_denied")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("accessibility missing"), "ax_missing")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("ax_missing"), "ax_missing")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("secure_field"), "secure_field")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("paste_failed"), "paste_failed")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("crash"), "crash")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("hang"), "hang")
         XCTAssertEqual(AnonymousStats.latencyBucket(ms: 250), "lt_500ms")
@@ -113,5 +116,39 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(Prefs.updateChannel, "stable")
         Prefs.updateChannel = "beta"
         XCTAssertEqual(Prefs.updateChannel, "beta")
+    }
+
+    func testLiveTelemetryGuardBlocksXCTestPreviewsAndDevBundles() {
+        XCTAssertTrue(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice"))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(
+            environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"],
+            bundleID: "ca.sundayable.sunday-voice"
+        ))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(
+            environment: ["XCODE_RUNNING_FOR_PREVIEWS": "1"],
+            bundleID: "ca.sundayable.sunday-voice"
+        ))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice.dev"))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice.testrun"))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice-qa2"))
+        XCTAssertFalse(AnonymousStats.shared.isEnabled(), "Shared AnonymousStats must stay disabled under XCTest")
+    }
+
+    func testMetricKitCrashDedupSkipsWindowAlreadyReportedByIPS() {
+        let windowStart = Date(timeIntervalSince1970: 1_800_000_000)
+        let windowEnd = Date(timeIntervalSince1970: 1_800_086_400)
+
+        // No prior .ips report -> must report
+        XCTAssertTrue(AnonymousHealthMonitor.shouldReportMetricKitCrash(
+            payloadStart: windowStart, payloadEnd: windowEnd, lastIPSReportedAt: nil
+        ))
+        // .ips already reported inside this 24h window -> suppress duplicate
+        XCTAssertFalse(AnonymousHealthMonitor.shouldReportMetricKitCrash(
+            payloadStart: windowStart, payloadEnd: windowEnd, lastIPSReportedAt: 1_800_040_000
+        ))
+        // .ips reported for an older window -> must report new MetricKit window
+        XCTAssertTrue(AnonymousHealthMonitor.shouldReportMetricKitCrash(
+            payloadStart: windowStart, payloadEnd: windowEnd, lastIPSReportedAt: 1_799_900_000
+        ))
     }
 }

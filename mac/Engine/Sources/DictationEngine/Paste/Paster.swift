@@ -51,9 +51,12 @@ final class Paster {
     func paste(_ text: String, into target: Target, checked: @escaping @MainActor (Check) -> Void = { _ in }) -> Outcome {
         // Our own window needs neither Accessibility nor the clipboard: the app inserts the text itself.
         if target.isOwnApp, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier { return .ownWindow }
-        guard AXIsProcessTrusted(), let app = target.app,
+        guard AXIsProcessTrusted() else {
+            return .held(reason: "ax_missing")
+        }
+        guard let app = target.app,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
-            return .held(reason: "focus_or_accessibility")
+            return .held(reason: "focus_changed")
         }
         var current: CFTypeRef?
         _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute as CFString, &current)
@@ -133,13 +136,28 @@ final class Paster {
         }
     }
 
-    /// The pasted text appears once more than before (whitespace-insensitive, for fields that
-    /// normalise spaces or line breaks).
+    /// The pasted text appears once more than before (whitespace-, case-, and smart-punctuation-insensitive,
+    /// for macOS fields that normalise spaces, line breaks, smart quotes/dashes/ellipsis, or auto-capitalisation).
     nonisolated static func pasteLanded(before: String, after: String, inserted: String) -> Bool {
-        func squash(_ s: String) -> String { s.filter { !$0.isWhitespace } }
-        let core = squash(inserted)
+        func normalize(_ s: String) -> String {
+            var out = ""
+            out.reserveCapacity(s.count)
+            for ch in s where !ch.isWhitespace {
+                switch ch {
+                case "\u{2018}", "\u{2019}", "\u{201B}", "\u{2032}": out.append("'")
+                case "\u{201C}", "\u{201D}", "\u{201E}", "\u{2033}": out.append("\"")
+                case "\u{2026}": out.append("...")
+                case "\u{2013}", "\u{2014}", "\u{2212}", "-":
+                    if out.last != "-" { out.append("-") }
+                default:
+                    out.append(contentsOf: ch.lowercased())
+                }
+            }
+            return out
+        }
+        let core = normalize(inserted)
         guard !core.isEmpty else { return true }
-        func count(_ haystack: String) -> Int { haystack.isEmpty ? 0 : squash(haystack).components(separatedBy: core).count - 1 }
+        func count(_ haystack: String) -> Int { haystack.isEmpty ? 0 : normalize(haystack).components(separatedBy: core).count - 1 }
         return count(after) > count(before)
     }
 
