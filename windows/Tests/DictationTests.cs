@@ -564,8 +564,7 @@ public sealed class DictationTests
     public async Task LiveCohereCrispAsrIntegrationWhenEnabled()
     {
         if (Environment.GetEnvironmentVariable("SV_LIVE_CRISPASR_TEST") != "1") return;
-        string modelsDir = Environment.GetEnvironmentVariable("SV_LIVE_MODELS_DIR")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "crispasr");
+        string modelsDir = Environment.GetEnvironmentVariable("SV_LIVE_MODELS_DIR") ?? @"C:\Users\Dan\.cache\crispasr";
         string fixturesDir = Environment.GetEnvironmentVariable("SV_LIVE_FIXTURES_DIR") ?? "";
         string reportPath = Environment.GetEnvironmentVariable("SV_LIVE_REPORT_PATH") ?? "";
         bool cpuOnly = Environment.GetEnvironmentVariable("SV_LIVE_CPU_ONLY") == "1";

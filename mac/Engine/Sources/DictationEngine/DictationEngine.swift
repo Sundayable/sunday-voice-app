@@ -172,10 +172,23 @@ public final class DictationEngine: DictationEngineProtocol {
     private var busyWithoutDictation = 0
     /// A released dictation always ends within the pipeline timeouts (STT final 15 s + rewrite 12 s).
     static let stuckAfterRelease = 60.0
+    /// Signature identifying Sunday Voice dictation Carbon hotkeys (`"SVOC"`), distinct from Clipboard Tidy (`"SVTD"`).
+    public nonisolated static let hotkeySignature: OSType = 0x53564F43
+
+    nonisolated static func shouldHandleHotKey(readStatus: OSStatus, signature: OSType) -> Bool {
+        readStatus == noErr && signature == hotkeySignature
+    }
+
     private var hotkeyRefs: [EventHotKeyRef] = []
     private var hotkeyModes: [UInt32: DictationMode] = [:]
     private var hotkeyHandler: EventHandlerRef?
     private var heldHotkey: UInt32?
+    /// Test seam for registering a Carbon `.key` hotkey on `GetEventDispatcherTarget()`.
+    var registerCarbonHotKey: (UInt32, UInt32, EventHotKeyID) -> (OSStatus, EventHotKeyRef?) = { code, modifiers, id in
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(code, modifiers, id, GetEventDispatcherTarget(), 0, &ref)
+        return (status, ref)
+    }
     private var active: Active?
     private var localQueue: [LocalPendingTurn] = []
     private var localTurnInFlight: LocalPendingTurn?
@@ -435,11 +448,12 @@ public final class DictationEngine: DictationEngineProtocol {
         finishCapture(nil)
     }
 
-    public func updateTriggers(_ triggers: [TriggerKind]) {
+    @discardableResult
+    public func updateTriggers(_ triggers: [TriggerKind]) -> [TriggerKind] {
         configuration?.triggers = triggers
-        guard lifecycle.isRunning else { return }
+        guard lifecycle.isRunning else { return [] }
         router?.mouseButtons.withValue { $0 = mouseButtons(triggers) }
-        registerHotkeys(triggers)
+        return registerHotkeys(triggers)
     }
 
     public func updateSoundsEnabled(_ enabled: Bool) { configuration?.soundsEnabled = enabled }
@@ -936,17 +950,21 @@ public final class DictationEngine: DictationEngineProtocol {
         handler?(trigger)
     }
 
-    private func registerHotkeys(_ triggers: [TriggerKind]) {
-        guard lifecycle.isRunning else { return }
+    @discardableResult
+    private func registerHotkeys(_ triggers: [TriggerKind]) -> [TriggerKind] {
+        guard lifecycle.isRunning else { return [] }
         unregisterHotkeys()
         if hotkeyHandler == nil {
             var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                           EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
             let opaque = Unmanaged.passUnretained(self).toOpaque()
-            InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            InstallEventHandler(GetEventDispatcherTarget(), { _, event, context in
                 guard let event, let context else { return OSStatus(eventNotHandledErr) }
                 var hotkey = EventHotKeyID()
-                GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotkey)
+                let read = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotkey)
+                guard DictationEngine.shouldHandleHotKey(readStatus: read, signature: hotkey.signature) else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
                 let at = GetEventTime(event) // seconds since boot, same clock as systemUptime
                 let engine = Unmanaged<DictationEngine>.fromOpaque(context).takeUnretainedValue()
@@ -958,15 +976,27 @@ public final class DictationEngine: DictationEngineProtocol {
                 return noErr
             }, 2, &events, opaque, &hotkeyHandler)
         }
+        return registerKeyHotkeys(triggers)
+    }
+
+    @discardableResult
+    func registerKeyHotkeys(_ triggers: [TriggerKind]) -> [TriggerKind] {
+        var failed: [TriggerKind] = []
         var index: UInt32 = 1
         for trigger in triggers {
             guard case .key(let code, let modifiers, let mode) = trigger else { continue }
-            var ref: EventHotKeyRef?
-            let status = RegisterEventHotKey(UInt32(code), modifiers, EventHotKeyID(signature: 0x53564F43, id: index), GetApplicationEventTarget(), 0, &ref)
-            if status == noErr, let ref { hotkeyRefs.append(ref); hotkeyModes[index] = mode }
-            else { Log.input.error("hotkey_failed status=\(status, privacy: .public)") }
+            let id = EventHotKeyID(signature: Self.hotkeySignature, id: index)
+            let (status, ref) = registerCarbonHotKey(UInt32(code), modifiers, id)
+            if status == noErr {
+                if let ref { hotkeyRefs.append(ref) }
+                hotkeyModes[index] = mode
+            } else {
+                failed.append(trigger)
+                Log.input.error("hotkey_failed status=\(status, privacy: .public)")
+            }
             index += 1
         }
+        return failed
     }
 
     private func unregisterHotkeys() {
@@ -1687,12 +1717,13 @@ public final class DictationEngine: DictationEngineProtocol {
         let started = Date()
         let deliveryStarted = ProcessInfo.processInfo.systemUptime
         var retired = false
-        let report = { [weak self] (outcome: DeliveryOutcome) in
+        let report = { [weak self] (outcome: DeliveryOutcome, failureReason: String?) in
             guard let self, let id else { return }
             let elapsed = (ProcessInfo.processInfo.systemUptime - deliveryStarted) * 1000
             Log.paste.info("delivery_check_ms=\(elapsed, privacy: .public) outcome=\(outcome.rawValue, privacy: .public)")
             let saved = self.onDelivery?(DeliveryRecord(id: id, text: text, mode: mode, appName: target.app?.localizedName,
-                                            bundleID: target.bundleID, at: started, outcome: outcome)) ?? false
+                                            bundleID: target.bundleID, at: started, outcome: outcome,
+                                            failureReason: outcome == .failed ? failureReason : nil)) ?? false
             if !retired, saved || outcome == .pasted {
                 do {
                     try self.recovery.checkpoint(id, complete: true)
@@ -1703,14 +1734,14 @@ public final class DictationEngine: DictationEngineProtocol {
                 catch { Log.engine.error("dictation_recovery_cleanup_deferred") }
             }
         }
-        let heldOnClipboard = { [weak self] in
+        let heldOnClipboard = { [weak self] (reason: String) in
             guard let self else { return }
             self.paster.copyToClipboard(text)
             if !preserveActiveHUD { self.state = .held(text) }
-            report(.failed)
+            report(.failed, reason)
         }
         // Save before attempting insertion, including AX failures and a crash during paste.
-        report(.unconfirmed)
+        report(.unconfirmed, nil)
         if handsFree {
             // Typed, not pasted: works when a chat's message list (not its field) has keyboard focus.
             // Re-activate the target and re-focus its field first; focus can move during recording.
@@ -1719,8 +1750,9 @@ public final class DictationEngine: DictationEngineProtocol {
                 guard let self else { return }
                 guard AXIsProcessTrusted(), let pid = target.app?.processIdentifier,
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-                    Log.paste.notice("handsfree_held reason=focus front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil", privacy: .public) target=\(target.bundleID ?? "nil", privacy: .public) ax=\(AXIsProcessTrusted(), privacy: .public)")
-                    heldOnClipboard(); return
+                    let ax = AXIsProcessTrusted()
+                    Log.paste.notice("handsfree_held reason=focus front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil", privacy: .public) target=\(target.bundleID ?? "nil", privacy: .public) ax=\(ax, privacy: .public)")
+                    heldOnClipboard(ax ? "paste_failed" : "ax_missing"); return
                 }
                 // Telegram (native) takes typed text even when its list has focus; Electron apps garble typed
                 // Hangul under the Korean IME, so they get a Cmd-V into the field we just focused.
@@ -1732,7 +1764,7 @@ public final class DictationEngine: DictationEngineProtocol {
                 } else {
                     self.paster.pasteRaw(text)
                 }
-                report(.pasted)
+                report(.pasted, nil)
                 self.onHandsFreeInserted?(target.bundleID, text.trimmingCharacters(in: .whitespaces))
                 if !preserveActiveHUD {
                     self.state = .pasted(text); self.after(0.4) { if case .pasted = self.state { self.state = .idle } }
@@ -1751,7 +1783,7 @@ public final class DictationEngine: DictationEngineProtocol {
         let targetPID = target.app?.processIdentifier
         let targetBundleID = target.bundleID
         let outcome = paster.paste(text, into: target) { [weak self] check in
-            report(check == .confirmed ? .pasted : check == .unconfirmed ? .unconfirmed : .failed)
+            report(check == .confirmed ? .pasted : check == .unconfirmed ? .unconfirmed : .failed, check == .failed ? "paste_failed" : nil)
             guard let self else { return }
             if check == .failed {
                 if self.active == nil {
@@ -1776,19 +1808,19 @@ public final class DictationEngine: DictationEngineProtocol {
             }
         case .held(let reason):
             Log.paste.info("paste_held reason=\(reason, privacy: .public)")
-            heldOnClipboard()
+            heldOnClipboard(reason == "ax_missing" ? "ax_missing" : "paste_failed")
         case .secureField:
             Log.paste.info("paste_held reason=secure_field")
-            heldOnClipboard()
+            heldOnClipboard("secure_field")
         case .ownWindow:
             if insertIntoOwnWindow?(text) == true {
                 if paster.keepTranscriptOnClipboard { paster.copyToClipboard(text) }
                 if !preserveActiveHUD {
                     state = .pasted(text); after(0.4) { if case .pasted = self.state { self.state = .idle } }
                 }
-                report(.pasted)
+                report(.pasted, nil)
             } else {
-                heldOnClipboard()
+                heldOnClipboard("paste_failed")
             }
         }
     }

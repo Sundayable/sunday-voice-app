@@ -65,8 +65,10 @@ public struct DeliveryRecord: Codable, Equatable, Sendable {
     public var bundleID: String?
     public var at: Date
     public var outcome: DeliveryOutcome
-    public init(id: String, text: String, mode: DictationMode, appName: String?, bundleID: String?, at: Date, outcome: DeliveryOutcome) {
-        self.id = id; self.text = text; self.mode = mode; self.appName = appName; self.bundleID = bundleID; self.at = at; self.outcome = outcome
+    /// Optional privacy-safe reason when `outcome == .failed` (e.g. `"secure_field"`, `"ax_missing"`, `"paste_failed"`).
+    public var failureReason: String?
+    public init(id: String, text: String, mode: DictationMode, appName: String?, bundleID: String?, at: Date, outcome: DeliveryOutcome, failureReason: String? = nil) {
+        self.id = id; self.text = text; self.mode = mode; self.appName = appName; self.bundleID = bundleID; self.at = at; self.outcome = outcome; self.failureReason = failureReason
     }
 }
 
@@ -256,7 +258,8 @@ public protocol DictationEngineProtocol: AnyObject {
     /// Install the input tap and pre-warm STT. Requires the three permissions; throws the missing one.
     func start(configuration: EngineConfiguration, tokens: AccessTokenProvider) throws
     func stop()
-    func updateTriggers(_ triggers: [TriggerKind])
+    /// Updates active triggers and returns any `.key` hotkeys that could not be registered (already owned by macOS or another app).
+    @discardableResult func updateTriggers(_ triggers: [TriggerKind]) -> [TriggerKind]
     /// Apply the sound preference without restarting the microphone or a current dictation.
     func updateSoundsEnabled(_ enabled: Bool)
     /// Turn recent-dictation context (and learning from corrections) on or off; off clears it.

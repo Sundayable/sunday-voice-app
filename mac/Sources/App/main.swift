@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var consentTimer: Timer?
     private var retentionTimer: Timer?
     private var lastTurnLatencyMS: [String: Double] = [:]
+    private var recordedDictationTurnIDs: Set<String> = []
     private var bugWindow: NSWindow?
     let monitor = PermissionMonitor()
     let engine: DictationEngineProtocol
@@ -225,10 +226,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         hud.onDiscard = { [weak self] in self?.hud.show(.hidden) }
         engine.onDelivery = { [weak self] record in
             if let self, !record.isDiagnostic {
-                let latency = self.lastTurnLatencyMS.removeValue(forKey: record.id)
-                AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation, latencyMS: latency)
+                if self.recordedDictationTurnIDs.insert(record.id).inserted {
+                    if self.recordedDictationTurnIDs.count > 200 { self.recordedDictationTurnIDs.removeAll() }
+                    let latency = self.lastTurnLatencyMS.removeValue(forKey: record.id)
+                    AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation, latencyMS: latency)
+                }
                 if record.outcome == .failed {
-                    AnonymousStats.shared.recordError("paste_failed", localMode: self.effectiveLocalDictation)
+                    AnonymousStats.shared.recordError(record.failureReason ?? "paste_failed", localMode: self.effectiveLocalDictation)
                 }
             }
             self?.diagnostics.delivery(record)
