@@ -169,13 +169,32 @@ public final class DictationEngine: DictationEngineProtocol {
     static let chordGraceSeconds = 0.6
     /// Minimum audio (1.5 s at 24 kHz mono Int16) considered substantial speech: never silently discarded.
     static let substantialAudioBytes = 72_000
+    /// Minimum audio (0.5 s at 24 kHz mono Int16) where an empty/no-speech result counts as a friction signal.
+    static let emptyCaptureAudioBytes = 24_000
+    /// Starting a new dictation in the same app within this window after a failure/empty/undo counts as re-dictation.
+    static let redictationWindowSeconds = 12.0
+    /// Pressing Cmd+Z in the same app within this window after a paste counts as a post-dictation undo.
+    static let undoWindowSeconds = 10.0
     private var busyWithoutDictation = 0
     /// A released dictation always ends within the pipeline timeouts (STT final 15 s + rewrite 12 s).
     static let stuckAfterRelease = 60.0
+    /// Signature identifying Sunday Voice dictation Carbon hotkeys (`"SVOC"`), distinct from Clipboard Tidy (`"SVTD"`).
+    public nonisolated static let hotkeySignature: OSType = 0x53564F43
+
+    nonisolated static func shouldHandleHotKey(readStatus: OSStatus, signature: OSType) -> Bool {
+        readStatus == noErr && signature == hotkeySignature
+    }
+
     private var hotkeyRefs: [EventHotKeyRef] = []
     private var hotkeyModes: [UInt32: DictationMode] = [:]
     private var hotkeyHandler: EventHandlerRef?
     private var heldHotkey: UInt32?
+    /// Test seam for registering a Carbon `.key` hotkey on `GetEventDispatcherTarget()`.
+    var registerCarbonHotKey: (UInt32, UInt32, EventHotKeyID) -> (OSStatus, EventHotKeyRef?) = { code, modifiers, id in
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(code, modifiers, id, GetEventDispatcherTarget(), 0, &ref)
+        return (status, ref)
+    }
     private var active: Active?
     private var localQueue: [LocalPendingTurn] = []
     private var localTurnInFlight: LocalPendingTurn?
@@ -184,8 +203,12 @@ public final class DictationEngine: DictationEngineProtocol {
     private let recent = RecentContext()
     private let learner = CorrectionLearner()
     /// Recent external pastes to check once for an in-place correction (element + offset + text only).
-    private struct PasteWatch { let id: String; let pid: pid_t?; let insertion: Paster.Insertion; let at: Double }
+    private struct PasteWatch { let id: String; let pid: pid_t?; let bundleID: String?; let mode: DictationMode; let insertion: Paster.Insertion; let at: Double }
     private var watches: [PasteWatch] = []
+    private struct RecentFriction { let at: Double; let bundleID: String?; let kind: String }
+    private var lastFriction: RecentFriction?
+    private struct DeliveredPaste { let id: String; let at: Double; let pid: pid_t?; let bundleID: String?; let mode: DictationMode }
+    private var lastDeliveredPaste: DeliveredPaste?
     private var watchTimer: Timer?
     private var captureHandler: ((TriggerKind?) -> Void)?
     private var captureTimeout: Timer?
@@ -419,6 +442,7 @@ public final class DictationEngine: DictationEngineProtocol {
         maxRecordingTimer?.invalidate(); maxRecordingTimer = nil
         recordingWarningTimer?.invalidate(); recordingWarningTimer = nil
         watches = []; watchTimer?.invalidate(); watchTimer = nil
+        lastFriction = nil; lastDeliveredPaste = nil
         timers.forEach { $0.invalidate() }; timers = []
         wakeObservers.forEach { $0.center.removeObserver($0.token) }; wakeObservers = []
         pathMonitor?.cancel(); pathMonitor = nil; lastPathSignature = nil
@@ -435,11 +459,12 @@ public final class DictationEngine: DictationEngineProtocol {
         finishCapture(nil)
     }
 
-    public func updateTriggers(_ triggers: [TriggerKind]) {
+    @discardableResult
+    public func updateTriggers(_ triggers: [TriggerKind]) -> [TriggerKind] {
         configuration?.triggers = triggers
-        guard lifecycle.isRunning else { return }
+        guard lifecycle.isRunning else { return [] }
         router?.mouseButtons.withValue { $0 = mouseButtons(triggers) }
-        registerHotkeys(triggers)
+        return registerHotkeys(triggers)
     }
 
     public func updateSoundsEnabled(_ enabled: Bool) { configuration?.soundsEnabled = enabled }
@@ -563,7 +588,7 @@ public final class DictationEngine: DictationEngineProtocol {
     }
 
     public func clearRecentContext() {
-        recent.clear(); learner.clear(); watches = []
+        recent.clear(); learner.clear(); watches = []; lastFriction = nil; lastDeliveredPaste = nil
     }
 
     public func captureNextTrigger(timeout: TimeInterval, _ handler: @escaping (TriggerKind?) -> Void) {
@@ -778,6 +803,7 @@ public final class DictationEngine: DictationEngineProtocol {
                 gate.reset(); modifierCandidate = nil
                 escape() // Esc also reaches the frontmost app.
             } else {
+                _ = handleUndoShortcutIfApplicable(keyCode: code, flags: event.flags, now: uptime())
                 handleTypingKeyDown()
             }
         case .keyUp:
@@ -936,17 +962,21 @@ public final class DictationEngine: DictationEngineProtocol {
         handler?(trigger)
     }
 
-    private func registerHotkeys(_ triggers: [TriggerKind]) {
-        guard lifecycle.isRunning else { return }
+    @discardableResult
+    private func registerHotkeys(_ triggers: [TriggerKind]) -> [TriggerKind] {
+        guard lifecycle.isRunning else { return [] }
         unregisterHotkeys()
         if hotkeyHandler == nil {
             var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                           EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
             let opaque = Unmanaged.passUnretained(self).toOpaque()
-            InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            InstallEventHandler(GetEventDispatcherTarget(), { _, event, context in
                 guard let event, let context else { return OSStatus(eventNotHandledErr) }
                 var hotkey = EventHotKeyID()
-                GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotkey)
+                let read = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotkey)
+                guard DictationEngine.shouldHandleHotKey(readStatus: read, signature: hotkey.signature) else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
                 let at = GetEventTime(event) // seconds since boot, same clock as systemUptime
                 let engine = Unmanaged<DictationEngine>.fromOpaque(context).takeUnretainedValue()
@@ -958,15 +988,27 @@ public final class DictationEngine: DictationEngineProtocol {
                 return noErr
             }, 2, &events, opaque, &hotkeyHandler)
         }
+        return registerKeyHotkeys(triggers)
+    }
+
+    @discardableResult
+    func registerKeyHotkeys(_ triggers: [TriggerKind]) -> [TriggerKind] {
+        var failed: [TriggerKind] = []
         var index: UInt32 = 1
         for trigger in triggers {
             guard case .key(let code, let modifiers, let mode) = trigger else { continue }
-            var ref: EventHotKeyRef?
-            let status = RegisterEventHotKey(UInt32(code), modifiers, EventHotKeyID(signature: 0x53564F43, id: index), GetApplicationEventTarget(), 0, &ref)
-            if status == noErr, let ref { hotkeyRefs.append(ref); hotkeyModes[index] = mode }
-            else { Log.input.error("hotkey_failed status=\(status, privacy: .public)") }
+            let id = EventHotKeyID(signature: Self.hotkeySignature, id: index)
+            let (status, ref) = registerCarbonHotKey(UInt32(code), modifiers, id)
+            if status == noErr {
+                if let ref { hotkeyRefs.append(ref) }
+                hotkeyModes[index] = mode
+            } else {
+                failed.append(trigger)
+                Log.input.error("hotkey_failed status=\(status, privacy: .public)")
+            }
             index += 1
         }
+        return failed
     }
 
     private func unregisterHotkeys() {
@@ -999,6 +1041,32 @@ public final class DictationEngine: DictationEngineProtocol {
             return configuration?.localDictationEnabled == true
         }
         switch state { case .preparing, .listening, .processing: return false; default: return true }
+    }
+
+    /// Detects an unambiguous Cmd+Z undo in the same app shortly after pasting a dictation
+    /// (content-free friction signal; never triggers on chat Enter-to-send or Cmd+Shift+Z redo).
+    @discardableResult
+    func handleUndoShortcutIfApplicable(keyCode: Int64, flags: CGEventFlags, now: Double = uptime()) -> Bool {
+        guard keyCode == 6,
+              flags.contains(.maskCommand),
+              !flags.contains(.maskShift),
+              !flags.contains(.maskControl),
+              !flags.contains(.maskAlternate),
+              let paste = lastDeliveredPaste else { return false }
+        let age = now - paste.at
+        guard age >= 0, age <= Self.undoWindowSeconds else {
+            lastDeliveredPaste = nil
+            return false
+        }
+        if let pid = paste.pid, frontmostPIDProvider() != pid { return false }
+        lastDeliveredPaste = nil
+        lastFriction = RecentFriction(at: now, bundleID: paste.bundleID, kind: "after_undo")
+        onDiagnostic?(DiagnosticEvent("dictation_undo", turnID: paste.id, outcome: "cmd_z", mode: paste.mode.rawValue, appBundleID: paste.bundleID))
+        return true
+    }
+
+    func recordDeliveredPasteForTesting(id: String, pid: pid_t? = nil, bundleID: String? = nil, mode: DictationMode = .bilingual, at: Double = uptime()) {
+        lastDeliveredPaste = DeliveredPaste(id: id, at: at, pid: pid, bundleID: bundleID, mode: mode)
     }
 
     func beginForTesting(mode: DictationMode, pressAt: Double = uptime()) {
@@ -1054,6 +1122,13 @@ public final class DictationEngine: DictationEngineProtocol {
                                bundleID: target.bundleID, cursorWakePhrase: cursorWakePhrase)
         } catch { mic.endStreaming(keepAlive: 0); fail(.server("local_storage_unavailable")); return }
         onRecordingNotice?(nil)
+        if origin != .recovery, let prev = lastFriction {
+            if beganAt - prev.at <= Self.redictationWindowSeconds,
+               prev.bundleID == nil || prev.bundleID == target.bundleID {
+                onDiagnostic?(DiagnosticEvent("dictation_redictation", turnID: id, outcome: prev.kind, mode: mode.rawValue, appBundleID: target.bundleID))
+            }
+            lastFriction = nil
+        }
         active = Active(id: id, mode: mode, origin: origin, target: target, pressAt: pressAt, beganAt: beganAt,
                         screenTerms: [], localMode: isLocal, cursorWakePhrase: cursorWakePhrase)
         if isLocal, let transcriber = localTranscriber, transcriber.isReady, let termsBox = active?.screenTermsBox {
@@ -1170,6 +1245,8 @@ public final class DictationEngine: DictationEngineProtocol {
               !r.complete, let pcm = try? Data(contentsOf: recovery.audioURL(id)), !pcm.isEmpty else { return }
         if let a = active, a.origin == .recovery { preemptRecovery(a) }
         if configuration?.localDictationEnabled == true {
+            onDiagnostic?(DiagnosticEvent("dictation_retry", turnID: id, errorCode: r.errorCode,
+                                          outcome: origin == .recovery ? "auto" : "manual", mode: r.mode.rawValue, appBundleID: r.bundleID))
             let turn = LocalPendingTurn(
                 id: id, mode: r.mode, origin: origin, target: target, released: uptime(),
                 submit: false, cursorWakePhrase: r.cursorWakePhrase, screenTerms: [], localAudio: pcm, localStream: nil, sink: nil
@@ -1180,6 +1257,8 @@ public final class DictationEngine: DictationEngineProtocol {
             return
         }
         guard let pipeline else { return }
+        onDiagnostic?(DiagnosticEvent("dictation_retry", turnID: id, errorCode: r.errorCode,
+                                      outcome: origin == .recovery ? "auto" : "manual", mode: r.mode.rawValue, appBundleID: r.bundleID))
         active = Active(id: id, mode: r.mode, origin: origin, target: target, pressAt: uptime(), cursorWakePhrase: r.cursorWakePhrase)
         onRecordingNotice?(.retrying)
         state = .processing(r.mode)
@@ -1362,7 +1441,7 @@ public final class DictationEngine: DictationEngineProtocol {
         }
         guard let transcriber = localTranscriber, transcriber.isReady else {
             try? recovery.checkpoint(turn.id, error: "local_model_missing")
-            onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: "local_model_missing"))
+            onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: "local_model_missing", mode: turn.mode.rawValue, appBundleID: turn.target.bundleID))
             if !userRecordingNext() { fail(.server("local_model_missing")) }
             return
         }
@@ -1406,13 +1485,19 @@ public final class DictationEngine: DictationEngineProtocol {
             guard !cleaned.isEmpty else {
                 if audioBytes >= Self.substantialAudioBytes {
                     try? recovery.checkpoint(turn.id, error: "local_empty_transcript")
-                    onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: "local_empty_transcript"))
+                    onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: "local_empty_transcript", mode: turn.mode.rawValue, appBundleID: turn.target.bundleID))
+                    onDiagnostic?(DiagnosticEvent("dictation_empty", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: "local_empty_transcript", outcome: "local_empty_transcript", mode: turn.mode.rawValue, appBundleID: turn.target.bundleID))
+                    lastFriction = RecentFriction(at: uptime(), bundleID: turn.target.bundleID, kind: "after_empty")
                     Log.engine.error("local_dictation_empty backend=\(transcriber.backendID, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
                     onRecordingNotice?(.recoveryAvailable)
                     if !userRecordingNext() { fail(.server("local_empty_saved")) }
                 } else {
                     try? recovery.checkpoint(turn.id, error: FailureCode.noSpeech.code, complete: true)
                     try? recovery.retireCompleted(turn.id)
+                    if audioBytes >= Self.emptyCaptureAudioBytes {
+                        onDiagnostic?(DiagnosticEvent("dictation_empty", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: FailureCode.noSpeech.code, outcome: "no_speech", mode: turn.mode.rawValue, appBundleID: turn.target.bundleID))
+                        lastFriction = RecentFriction(at: uptime(), bundleID: turn.target.bundleID, kind: "after_empty")
+                    }
                     Log.engine.info("local_dictation_no_speech backend=\(transcriber.backendID, privacy: .public) audio_s=\(audioSeconds, privacy: .public)")
                     if !userRecordingNext() && localQueue.isEmpty { fail(.noSpeech) }
                 }
@@ -1422,7 +1507,7 @@ public final class DictationEngine: DictationEngineProtocol {
             try? recovery.checkpoint(turn.id, raw: raw)
             try? recovery.checkpoint(turn.id, final: cleaned, complete: false)
             completeAudio[turn.id] = true
-            onDiagnostic?(DiagnosticEvent("dictation_success", turnID: turn.id, durationMS: audioSeconds * 1000, latencyMS: latencyMs))
+            onDiagnostic?(DiagnosticEvent("dictation_success", turnID: turn.id, durationMS: audioSeconds * 1000, latencyMS: latencyMs, mode: turn.mode.rawValue, appBundleID: turn.target.bundleID))
             recent.record(id: turn.id, transcript: spokenText, output: cleaned, mode: turn.mode, app: turn.target.bundleID)
             lastResult = cleaned
             onRecordingNotice?(nil)
@@ -1453,7 +1538,8 @@ public final class DictationEngine: DictationEngineProtocol {
         } catch {
             guard !Task.isCancelled else { return }
             try? recovery.checkpoint(turn.id, error: "local_transcription_failed")
-            onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: "local_transcription_failed"))
+            onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: turn.id, durationMS: audioSeconds * 1000, errorCode: "local_transcription_failed", mode: turn.mode.rawValue, appBundleID: turn.target.bundleID))
+            lastFriction = RecentFriction(at: uptime(), bundleID: turn.target.bundleID, kind: "after_fail")
             onRecordingNotice?(.recoveryAvailable)
             Log.engine.error("local_dictation_error backend=\(transcriber.backendID, privacy: .public) err=\(String(describing: type(of: error)), privacy: .public)")
             if !userRecordingNext() { fail(.server("audio_saved")) }
@@ -1543,7 +1629,7 @@ public final class DictationEngine: DictationEngineProtocol {
             try? recovery.seal(id)
             let text = a.cursorWakePhrase?.strip(from: raw) ?? raw
             let wakeOnly = text.isEmpty && text != raw
-            onDiagnostic?(DiagnosticEvent("dictation_success", turnID: id, durationMS: stats.audioSeconds * 1000, latencyMS: stats.releaseToReadyMs))
+            onDiagnostic?(DiagnosticEvent("dictation_success", turnID: id, durationMS: stats.audioSeconds * 1000, latencyMS: stats.releaseToReadyMs, mode: a.mode.rawValue, appBundleID: a.target.bundleID))
             if !wakeOnly {
                 completeAudio[id] = stats.audioComplete
                 do { try recovery.checkpoint(id, final: text, complete: false) }
@@ -1585,13 +1671,24 @@ public final class DictationEngine: DictationEngineProtocol {
                 }
             }
         case .error(let id, let code):
-            onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: id, errorCode: code))
+            let current = active?.id == id ? active : nil
+            let turnMode = current?.mode
+            let turnBundle = current?.target.bundleID
+            let audioBytes = recovery.list().first(where: { $0.id == id })?.audioBytes ?? 0
+            let durationMS = audioBytes > 0 ? Double(audioBytes) / 48.0 : nil
+            onDiagnostic?(DiagnosticEvent("dictation_fail", turnID: id, durationMS: durationMS, errorCode: code, mode: turnMode?.rawValue, appBundleID: turnBundle))
             guard active?.id == id else { return }
             let isSubscription = code == "subscription_required" || code == "STT_subscription_required"
             mic.endStreaming(keepAlive: 20)
             let wasRecovery = active?.origin == .recovery
             let target = active?.target
             let tooShort = code == FailureCode.tooShort.code
+            if code == FailureCode.noSpeech.code && audioBytes >= Self.emptyCaptureAudioBytes {
+                onDiagnostic?(DiagnosticEvent("dictation_empty", turnID: id, durationMS: durationMS, errorCode: code, outcome: "no_speech", mode: turnMode?.rawValue, appBundleID: turnBundle))
+                lastFriction = RecentFriction(at: uptime(), bundleID: turnBundle, kind: "after_empty")
+            } else if !isSubscription && !tooShort && !wasRecovery {
+                lastFriction = RecentFriction(at: uptime(), bundleID: turnBundle, kind: "after_fail")
+            }
             if isSubscription {
                 try? recovery.seal(id)
                 // Never leave a dead hotkey after 402: switch to Free Local Mode immediately.
@@ -1641,11 +1738,13 @@ public final class DictationEngine: DictationEngineProtocol {
             } else {
                 try? recovery.seal(id); try? recovery.checkpoint(id, error: code)
             }
+            let isRateLimited = code.contains("rate_limited")
             let recoverLater = !isSubscription && !tooShort && Self.isAutoRecoverable(code) && configuration?.localDictationEnabled != true
                 && recoveryAttempts[id, default: 0] < 3
             if recoverLater {
                 if let target, recoveryTargets[id] == nil { recoveryTargets[id] = target }
-                scheduleAutoRecovery(id, delay: wasRecovery ? 20 : 2)
+                let delay: Double = isRateLimited ? 30 : (wasRecovery ? 20 : 2)
+                scheduleAutoRecovery(id, delay: delay)
             }
             active = nil
             if wasRecovery {
@@ -1657,16 +1756,20 @@ public final class DictationEngine: DictationEngineProtocol {
                 return
             }
             levelTimer?.invalidate(); maxRecordingTimer?.invalidate(); recordingWarningTimer?.invalidate()
-            onRecordingNotice?(isSubscription ? nil : .recoveryAvailable)
+            onRecordingNotice?((isSubscription || tooShort) ? nil : .recoveryAvailable)
             Log.engine.error("dictation_error code=\(code, privacy: .public)")
             if isSubscription {
                 fail(.server("subscription_required"))
+            } else if tooShort {
+                fail(.tooShort)
+            } else if isRateLimited {
+                fail(.server("rate_limited"))
             } else {
                 fail(.server("audio_saved"))
             }
             let generation = lifecycle.generation
             let nonRecoverable = code == "subscription_required" || code == "STT_subscription_required"
-                || code == "not_signed_in" || code == "quota_exceeded"
+                || code == "not_signed_in" || code == "quota_exceeded" || isRateLimited
             if server != nil, configuration?.localDictationEnabled != true, !nonRecoverable {
                 Task { [weak self] in
                     guard let self, self.lifecycle.accepts(generation), self.active == nil else { return }
@@ -1687,12 +1790,13 @@ public final class DictationEngine: DictationEngineProtocol {
         let started = Date()
         let deliveryStarted = ProcessInfo.processInfo.systemUptime
         var retired = false
-        let report = { [weak self] (outcome: DeliveryOutcome) in
+        let report = { [weak self] (outcome: DeliveryOutcome, failureReason: String?) in
             guard let self, let id else { return }
             let elapsed = (ProcessInfo.processInfo.systemUptime - deliveryStarted) * 1000
             Log.paste.info("delivery_check_ms=\(elapsed, privacy: .public) outcome=\(outcome.rawValue, privacy: .public)")
             let saved = self.onDelivery?(DeliveryRecord(id: id, text: text, mode: mode, appName: target.app?.localizedName,
-                                            bundleID: target.bundleID, at: started, outcome: outcome)) ?? false
+                                            bundleID: target.bundleID, at: started, outcome: outcome,
+                                            failureReason: outcome == .failed ? failureReason : nil)) ?? false
             if !retired, saved || outcome == .pasted {
                 do {
                     try self.recovery.checkpoint(id, complete: true)
@@ -1703,14 +1807,14 @@ public final class DictationEngine: DictationEngineProtocol {
                 catch { Log.engine.error("dictation_recovery_cleanup_deferred") }
             }
         }
-        let heldOnClipboard = { [weak self] in
+        let heldOnClipboard = { [weak self] (reason: String) in
             guard let self else { return }
             self.paster.copyToClipboard(text)
             if !preserveActiveHUD { self.state = .held(text) }
-            report(.failed)
+            report(.failed, reason)
         }
         // Save before attempting insertion, including AX failures and a crash during paste.
-        report(.unconfirmed)
+        report(.unconfirmed, nil)
         if handsFree {
             // Typed, not pasted: works when a chat's message list (not its field) has keyboard focus.
             // Re-activate the target and re-focus its field first; focus can move during recording.
@@ -1719,8 +1823,9 @@ public final class DictationEngine: DictationEngineProtocol {
                 guard let self else { return }
                 guard AXIsProcessTrusted(), let pid = target.app?.processIdentifier,
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-                    Log.paste.notice("handsfree_held reason=focus front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil", privacy: .public) target=\(target.bundleID ?? "nil", privacy: .public) ax=\(AXIsProcessTrusted(), privacy: .public)")
-                    heldOnClipboard(); return
+                    let ax = AXIsProcessTrusted()
+                    Log.paste.notice("handsfree_held reason=focus front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil", privacy: .public) target=\(target.bundleID ?? "nil", privacy: .public) ax=\(ax, privacy: .public)")
+                    heldOnClipboard(ax ? "paste_failed" : "ax_missing"); return
                 }
                 // Telegram (native) takes typed text even when its list has focus; Electron apps garble typed
                 // Hangul under the Korean IME, so they get a Cmd-V into the field we just focused.
@@ -1732,7 +1837,10 @@ public final class DictationEngine: DictationEngineProtocol {
                 } else {
                     self.paster.pasteRaw(text)
                 }
-                report(.pasted)
+                report(.pasted, nil)
+                if let id, !id.hasPrefix(DeliveryRecord.diagnosticIDPrefix) {
+                    self.lastDeliveredPaste = DeliveredPaste(id: id, at: uptime(), pid: pid, bundleID: target.bundleID, mode: mode)
+                }
                 self.onHandsFreeInserted?(target.bundleID, text.trimmingCharacters(in: .whitespaces))
                 if !preserveActiveHUD {
                     self.state = .pasted(text); self.after(0.4) { if case .pasted = self.state { self.state = .idle } }
@@ -1751,7 +1859,7 @@ public final class DictationEngine: DictationEngineProtocol {
         let targetPID = target.app?.processIdentifier
         let targetBundleID = target.bundleID
         let outcome = paster.paste(text, into: target) { [weak self] check in
-            report(check == .confirmed ? .pasted : check == .unconfirmed ? .unconfirmed : .failed)
+            report(check == .confirmed ? .pasted : check == .unconfirmed ? .unconfirmed : .failed, check == .failed ? "paste_failed" : nil)
             guard let self else { return }
             if check == .failed {
                 if self.active == nil {
@@ -1771,32 +1879,38 @@ public final class DictationEngine: DictationEngineProtocol {
             if !preserveActiveHUD {
                 state = .pasted(text); after(0.4) { if case .pasted = self.state { self.state = .idle } }
             }
-            if let id, !id.hasPrefix(DeliveryRecord.diagnosticIDPrefix), recent.enabled, let insertion = paster.lastInsertion {
-                watch(id: id, pid: target.app?.processIdentifier, insertion)
+            if let id, !id.hasPrefix(DeliveryRecord.diagnosticIDPrefix) {
+                lastDeliveredPaste = DeliveredPaste(id: id, at: uptime(), pid: target.app?.processIdentifier, bundleID: target.bundleID, mode: mode)
+                if recent.enabled, let insertion = paster.lastInsertion {
+                    watch(id: id, pid: target.app?.processIdentifier, bundleID: target.bundleID, mode: mode, insertion)
+                }
             }
         case .held(let reason):
             Log.paste.info("paste_held reason=\(reason, privacy: .public)")
-            heldOnClipboard()
+            heldOnClipboard(reason == "ax_missing" ? "ax_missing" : "paste_failed")
         case .secureField:
             Log.paste.info("paste_held reason=secure_field")
-            heldOnClipboard()
+            heldOnClipboard("secure_field")
         case .ownWindow:
             if insertIntoOwnWindow?(text) == true {
                 if paster.keepTranscriptOnClipboard { paster.copyToClipboard(text) }
                 if !preserveActiveHUD {
                     state = .pasted(text); after(0.4) { if case .pasted = self.state { self.state = .idle } }
                 }
-                report(.pasted)
+                if let id, !id.hasPrefix(DeliveryRecord.diagnosticIDPrefix) {
+                    lastDeliveredPaste = DeliveredPaste(id: id, at: uptime(), pid: target.app?.processIdentifier, bundleID: target.bundleID, mode: mode)
+                }
+                report(.pasted, nil)
             } else {
-                heldOnClipboard()
+                heldOnClipboard("paste_failed")
             }
         }
     }
 
     // MARK: corrections
 
-    private func watch(id: String, pid: pid_t?, _ insertion: Paster.Insertion) {
-        watches.append(PasteWatch(id: id, pid: pid, insertion: insertion, at: uptime()))
+    private func watch(id: String, pid: pid_t?, bundleID: String?, mode: DictationMode, _ insertion: Paster.Insertion) {
+        watches.append(PasteWatch(id: id, pid: pid, bundleID: bundleID, mode: mode, insertion: insertion, at: uptime()))
         if watches.count > 3 { watches.removeFirst(watches.count - 3) }
         if watchTimer == nil {
             let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
@@ -1818,6 +1932,7 @@ public final class DictationEngine: DictationEngineProtocol {
             guard let value = Paster.currentValue(of: w.insertion.element, timeout: onlyPid == nil ? 0.3 : 0.1) else { continue }
             if let c = CorrectionSignal.diff(pasted: w.insertion.text, field: value, start: w.insertion.location) {
                 recent.amend(id: w.id, output: c.corrected)
+                onDiagnostic?(DiagnosticEvent("dictation_correction", turnID: w.id, outcome: "edited", mode: w.mode.rawValue, appBundleID: w.bundleID))
                 let corrected = c.corrected, turnID = w.id
                 Task { [weak self] in await self?.server?.captureEdit(turnID: turnID, text: corrected) }
                 let promoted = learner.observe(CorrectionSignal.terms(c))

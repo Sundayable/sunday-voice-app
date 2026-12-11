@@ -150,13 +150,13 @@ struct HandsFreePane: View {
                                     HStack(spacing: 6) {
                                         Image(systemName: copiedPhrase == phrase ? "checkmark.circle.fill" : "waveform")
                                             .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundStyle(copiedPhrase == phrase ? Theme.approval : Theme.muted(scheme))
+                                            .foregroundStyle(copiedPhrase == phrase ? Theme.state(scheme) : Theme.muted(scheme))
                                         Text(verbatim: phrase).font(Theme.text(12.5, medium: true))
                                     }
                                     .padding(.horizontal, 11).padding(.vertical, 6)
                                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.well(scheme)))
                                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(
-                                        copiedPhrase == phrase ? Theme.approval : Theme.rule(scheme), lineWidth: 1))
+                                        copiedPhrase == phrase ? Theme.state(scheme) : Theme.rule(scheme), lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -166,7 +166,7 @@ struct HandsFreePane: View {
                         if let copiedPhrase {
                             Text(verbatim: L("handsfree.phrases.copied", copiedPhrase))
                                 .font(Theme.text(11.5, medium: true))
-                                .foregroundStyle(Theme.approval)
+                                .foregroundStyle(Theme.state(scheme))
                                 .padding(.leading, 34)
                         }
                         HandsFreeGuideImage(step: 3)
@@ -197,7 +197,7 @@ struct HandsFreePane: View {
                             GeometryReader { g in
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(Theme.rule(scheme))
-                                    Capsule().fill(Theme.approval)
+                                    Capsule().fill(Theme.state(scheme))
                                         .frame(width: max(6, g.size.width * CGFloat(min(1, max(0, bridge.liveLevel * 5)))))
                                 }
                             }
@@ -219,7 +219,7 @@ struct HandsFreePane: View {
                         } icon: {
                             Image(systemName: "checkmark.circle.fill")
                         }
-                        .foregroundStyle(Theme.approval)
+                        .foregroundStyle(Theme.state(scheme))
                     } else if case .failed(let message) = bridge.livePhase {
                         Label {
                             Text(verbatim: message)
@@ -339,7 +339,7 @@ struct HandsFreePane: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "lock.shield")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.approval)
+                    .foregroundStyle(Theme.state(scheme))
                     .padding(.top, 1)
                 Text(verbatim: L("handsfree.privacyNote"))
                     .font(Theme.text(12)).foregroundStyle(Theme.muted(scheme))
@@ -388,7 +388,7 @@ struct HandsFreePane: View {
 
     private var testBoxBorderColor: Color {
         switch bridge.livePhase {
-        case .listening, .succeeded: return Theme.approval
+        case .listening, .succeeded: return Theme.state(scheme)
         case .failed: return .red
         default: return Theme.rule(scheme)
         }
@@ -419,7 +419,7 @@ private struct HandsFreeStepHeader: View {
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(Theme.approval))
+                        .background(Circle().fill(Theme.state(scheme)))
                 } else {
                     Text(verbatim: number)
                         .font(Theme.label(11))
@@ -477,7 +477,7 @@ struct HandsFreeOnboardingCard: View {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: "waveform.and.mic")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.approval)
+                    .foregroundStyle(Theme.state(scheme))
                     .frame(width: 34, height: 34)
                     .background(Theme.well(scheme), in: RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 3) {

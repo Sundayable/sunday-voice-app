@@ -153,7 +153,7 @@ struct MeetingPanelView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.muted(scheme))
-                    Circle().fill(Theme.approval).frame(width: 8, height: 8)
+                    Circle().fill(Theme.state(scheme)).frame(width: 8, height: 8)
                     Text(coordinator.elapsedLabel).font(Theme.label(13)).monospacedDigit()
                 }
                 .frame(maxHeight: .infinity).contentShape(Rectangle())
@@ -254,7 +254,7 @@ struct MeetingPanelView: View {
                 }
             case .recording where coordinator.autoStopDeadline != nil:
                 HStack(spacing: 9) {
-                    Circle().fill(Theme.approval).frame(width: 9, height: 9).accessibilityHidden(true)
+                    Circle().fill(Theme.state(scheme)).frame(width: 9, height: 9).accessibilityHidden(true)
                     Text(ko ? "미팅이 끝났어요" : "Meeting ended").font(Theme.display(18))
                     Spacer()
                     Text(coordinator.elapsedLabel).font(Theme.label(13)).monospacedDigit()
@@ -273,7 +273,7 @@ struct MeetingPanelView: View {
                 }
             case .recording:
                 HStack(spacing: 9) {
-                    Circle().fill(coordinator.phase == .recording ? Theme.approval : Theme.slate).frame(width: 9, height: 9)
+                    Circle().fill(coordinator.phase == .recording ? Theme.state(scheme) : Theme.slate).frame(width: 9, height: 9)
                         .accessibilityLabel(coordinator.phase == .recording ? (ko ? "녹음 중" : "Recording") : (ko ? "준비 중" : "Preparing"))
                     Text(coordinator.phase == .recovering ? (ko ? "오디오 다시 연결 중" : "Reconnecting audio")
                          : coordinator.phase == .recording ? (ko ? "미팅 녹음 중" : "Meeting recording")
@@ -301,7 +301,7 @@ struct MeetingPanelView: View {
                     let summary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: ko)
                     VStack(alignment: .leading, spacing: 6) {
                         ProgressView(value: detail.fraction > 0 ? min(1, detail.fraction) : nil)
-                            .tint(Theme.approval)
+                            .tint(Theme.state(scheme))
                         HStack(spacing: 8) {
                             if !summary.progressLabel.isEmpty {
                                 Text(summary.progressLabel)
@@ -427,7 +427,7 @@ struct MeetingSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: coordinator.needsModelSetup ? "arrow.down.circle" : "checkmark.circle.fill")
-                        .foregroundStyle(coordinator.needsModelSetup ? Theme.muted(scheme) : Theme.approval)
+                        .foregroundStyle(coordinator.needsModelSetup ? Theme.muted(scheme) : Theme.state(scheme))
                     Text(!coordinator.needsModelSetup
                          ? (ko ? "음성 모델 준비됨" : "Speech models ready")
                          : coordinator.modelReady
@@ -447,6 +447,96 @@ struct MeetingSettingsView: View {
                                   isOn: $coordinator.autoStopEnabled)
                 SettingsToggleRow(title: ko ? "미팅 오디오 30일 보관" : "Keep meeting audio for 30 days",
                                   isOn: $coordinator.keepAudioEnabled)
+                if coordinator.isAppleSilicon {
+                    Rectangle().fill(Theme.rule(scheme)).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(ko ? "전사 엔진 (Apple Silicon)" : "Transcription engine (Apple Silicon)")
+                                .font(Theme.text(13, medium: true))
+                            Spacer()
+                            Picker("", selection: Binding<Bool>(
+                                get: { coordinator.enginePreference.usesCohere },
+                                set: { useCohere in
+                                    if useCohere {
+                                        coordinator.enginePreference = coordinator.enginePreference.uses2BPostMeetingPass ? .cohereNanoAnd2B : .cohereNano
+                                    } else {
+                                        coordinator.enginePreference = .whisperKit
+                                    }
+                                }
+                            )) {
+                                Text(ko ? "WhisperKit (기본)" : "WhisperKit (Default)").tag(false)
+                                Text(ko ? "Cohere 2 (베타)" : "Cohere 2 (Opt-in)").tag(true)
+                            }
+                            .labelsHidden().frame(width: 180)
+                        }
+                        if coordinator.enginePreference.usesCohere {
+                            Text(ko
+                                 ? "Cohere 2 Nano 8-bit(약 565 MB)로 실시간 프리뷰와 고속 전사를 처리하고, 화자 분리(SpeakerKit)는 그대로 유지해요. 모델이 없거나 오류가 나면 WhisperKit으로 자동 전환돼요."
+                                 : "Uses Cohere 2 Nano 8-bit (~565 MB) for live preview and fast post-meeting transcripts while keeping SpeakerKit diarization. Falls back to WhisperKit automatically if unavailable.")
+                                .font(Theme.text(11.5)).foregroundStyle(Theme.muted(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 10) {
+                                if coordinator.cohereNanoReady {
+                                    Label(ko ? "Cohere 2 Nano 준비됨 (받아쓰기 공유)" : "Cohere 2 Nano ready (shared with dictation)", systemImage: "checkmark.circle.fill")
+                                        .font(Theme.text(11.5, medium: true))
+                                        .foregroundStyle(Theme.state(scheme))
+                                } else if coordinator.activeCohereDownload == .nano8Bit {
+                                    ProgressView(value: coordinator.setupProgress > 0 ? coordinator.setupProgress : nil)
+                                        .frame(maxWidth: 160)
+                                    Text("\(Int((min(1, max(0, coordinator.setupProgress)) * 100).rounded()))%")
+                                        .font(Theme.label(10)).monospacedDigit()
+                                } else {
+                                    Button(ko ? "Cohere 2 Nano 다운로드 (약 565 MB)" : "Download Cohere 2 Nano (~565 MB)") {
+                                        Task { await coordinator.prepareCohereModel(variant: .nano8Bit) }
+                                    }
+                                    .buttonStyle(MeetingSecondaryButton())
+                                    .disabled(coordinator.isBusy)
+                                }
+                            }
+
+                            SettingsToggleRow(
+                                title: ko ? "미팅 종료 후 Cohere 2B 고정밀 배치 전사 (약 2.57 GB)" : "Run Cohere 2B high-accuracy post-meeting pass (~2.57 GB)",
+                                detail: ko
+                                    ? "한국어·한영 정확도를 높이고, 전사가 끝나면 메모리를 즉시 해제해요."
+                                    : "Higher Korean and bilingual accuracy after the call; unloads from memory as soon as transcription finishes.",
+                                isOn: Binding<Bool>(
+                                    get: { coordinator.enginePreference == .cohereNanoAnd2B },
+                                    set: { use2B in
+                                        coordinator.enginePreference = use2B ? .cohereNanoAnd2B : .cohereNano
+                                    }
+                                )
+                            )
+
+                            if coordinator.enginePreference == .cohereNanoAnd2B {
+                                HStack(spacing: 10) {
+                                    if coordinator.cohere2BReady {
+                                        Label(ko ? "Cohere 2B 8-bit 준비됨 (SHA-256 검증됨)" : "Cohere 2B 8-bit ready (SHA-256 verified)", systemImage: "checkmark.circle.fill")
+                                            .font(Theme.text(11.5, medium: true))
+                                            .foregroundStyle(Theme.state(scheme))
+                                    } else if coordinator.activeCohereDownload == .full2B8Bit {
+                                        ProgressView(value: coordinator.setupProgress > 0 ? coordinator.setupProgress : nil)
+                                            .frame(maxWidth: 160)
+                                        Text("\(Int((min(1, max(0, coordinator.setupProgress)) * 100).rounded()))%")
+                                            .font(Theme.label(10)).monospacedDigit()
+                                    } else {
+                                        Button(ko ? "Cohere 2B 다운로드 (약 2.57 GB · 3.8 GB 여유 필요)" : "Download Cohere 2B (~2.57 GB · 3.8 GB free needed)") {
+                                            Task { await coordinator.prepareCohereModel(variant: .full2B8Bit) }
+                                        }
+                                        .buttonStyle(MeetingSecondaryButton())
+                                        .disabled(coordinator.isBusy)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(ko
+                                 ? "WhisperKit이 기본 엔진이에요. Apple Silicon에서는 Cohere 2(베타)를 선택해 속도와 한영 경계 정확도를 높일 수 있어요."
+                                 : "WhisperKit is the default engine. On Apple Silicon, opt into Cohere 2 for faster transcription and cleaner KO/EN boundaries.")
+                                .font(Theme.text(11.5)).foregroundStyle(Theme.muted(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
                 if coordinator.needsModelSetup {
                     Text(coordinator.modelReady
                          ? (ko ? "화자 분리 모델 · 약 11 MB. 설치하지 않으면 '나'와 '미팅 오디오'로만 표시돼요." : "Voice separation · about 11 MB. Without it transcripts show only You and Meeting audio.")
@@ -506,7 +596,7 @@ struct MeetingSettingsView: View {
         .frame(maxWidth: 560, alignment: .leading)
         .foregroundStyle(Theme.text(scheme))
         .background(Theme.ground(scheme))
-        .tint(Theme.approval)
+        .tint(Theme.state(scheme))
         .onAppear { coordinator.refreshPermissions() }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             coordinator.refreshPermissions()

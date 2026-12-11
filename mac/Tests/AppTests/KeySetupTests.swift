@@ -139,6 +139,19 @@ final class KeySetupTests: XCTestCase {
         XCTAssertEqual(model.triggers, Prefs.defaultTriggers)
     }
 
+    func testTakenSystemHotkeyIsRejectedAndRestoresPreviousTrigger() async {
+        let cmdSpace = TriggerKind.key(keyCode: 49, modifiers: 0x0100, mode: .bilingual)
+        let model = makeModel([cmdSpace])
+        engine.takenHotkeys = [cmdSpace.inputKey]
+        model.triggers = [fn, fnShift]
+        model.captureKey(for: .bilingual, replacing: fn)
+        await settle()
+        XCTAssertEqual(model.keyMessage, L("keys.takenByApp"))
+        XCTAssertEqual(model.triggers, [fn, fnShift], "previous triggers must be restored when RegisterEventHotKey fails")
+        XCTAssertEqual(Prefs.triggers, [fn, fnShift])
+        XCTAssertNil(model.captured)
+    }
+
     func testRightOptionFallbackReplacesEveryFnKey() {
         let model = makeEntitledModel()
         model.triggers = [fn, mouse5, fnShift]

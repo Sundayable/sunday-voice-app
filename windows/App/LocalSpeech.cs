@@ -15,6 +15,9 @@ internal interface ILocalTranscriber : IDisposable
     Task DownloadAsync(IProgress<int> progress, CancellationToken cancellation);
     Task PrewarmAsync(string language, CancellationToken cancellation);
     Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation);
+    /// Optional early {ko, en} language detection on a live speech prefix while the user is still speaking.
+    /// Returns null when the engine handles detection in a single pass or does not support early detection.
+    Task<string?> DetectLanguageAsync(byte[] audio, CancellationToken cancellation) => Task.FromResult<string?>(null);
 }
 
 /// A checksum-pinned whisper.cpp model from ggerganov/whisper.cpp on Hugging Face.
@@ -121,6 +124,22 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
     public Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation) =>
         TranscribePinnedAsync(audio, language, progress, cancellation);
 
+    public async Task<string?> DetectLanguageAsync(byte[] audio, CancellationToken cancellation)
+    {
+        if (!IsReady || audio.Length < Audio.MinBytes) return null;
+        var samples = Audio.WhisperSamples(audio);
+        await gate.WaitAsync(cancellation);
+        try
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return DetectAllowedLanguage(samples);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// Restricted {ko, en} language detection for "auto" (original / as spoken) followed by one
     /// decode in that detected language, or direct pinned decode for explicit "ko"/"en".
     internal async Task<string> TranscribePinnedAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation)
@@ -211,10 +230,10 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
                 {
                     GpuProbed = true;
                     lock (devices) DiscreteGpu = ParseDiscrete(devices);
-                    if (DiscreteGpu is { } found && found != 0)
+                    if (ShouldReloadForDiscreteGpu(DiscreteGpu, model.FlashAttention))
                     {
                         probe.Dispose();
-                        probe = WhisperFactory.FromPath(Model, new WhisperFactoryOptions { UseGpu = true, GpuDevice = found, UseFlashAttention = model.FlashAttention });
+                        probe = WhisperFactory.FromPath(Model, new WhisperFactoryOptions { UseGpu = true, GpuDevice = DiscreteGpu!.Value, UseFlashAttention = model.FlashAttention });
                     }
                 }
                 OnDiscreteGpu = DiscreteGpu is not null && RuntimeOptions.LoadedLibrary == RuntimeLibrary.Vulkan;
@@ -233,6 +252,9 @@ internal sealed class LocalSpeech(HttpClient http, LocalModel? choice = null, st
             }
         }
     }
+
+    internal static bool ShouldReloadForDiscreteGpu(int? found, bool flashAttention) =>
+        found is { } device && (device != 0 || flashAttention);
 
     internal static int? ParseDiscrete(IEnumerable<string> lines)
     {

@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var consentTimer: Timer?
     private var retentionTimer: Timer?
     private var lastTurnLatencyMS: [String: Double] = [:]
+    private var recordedDictationTurnIDs: Set<String> = []
     private var bugWindow: NSWindow?
     let monitor = PermissionMonitor()
     let engine: DictationEngineProtocol
@@ -225,10 +226,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         hud.onDiscard = { [weak self] in self?.hud.show(.hidden) }
         engine.onDelivery = { [weak self] record in
             if let self, !record.isDiagnostic {
-                let latency = self.lastTurnLatencyMS.removeValue(forKey: record.id)
-                AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation, latencyMS: latency)
+                if self.recordedDictationTurnIDs.insert(record.id).inserted {
+                    if self.recordedDictationTurnIDs.count > 200 { self.recordedDictationTurnIDs.removeAll() }
+                    let latency = self.lastTurnLatencyMS.removeValue(forKey: record.id)
+                    AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation, latencyMS: latency)
+                }
                 if record.outcome == .failed {
-                    AnonymousStats.shared.recordError("paste_failed", localMode: self.effectiveLocalDictation)
+                    AnonymousStats.shared.recordError(record.failureReason ?? "paste_failed", localMode: self.effectiveLocalDictation)
                 }
             }
             self?.diagnostics.delivery(record)
@@ -293,7 +297,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             Task { @MainActor in guard let self, self.auth.user != nil else { return }; try? await self.auth.refreshConsent() }
         }
         installCopyLatestHotkey()
-        hud.onUndo = { [weak self] in self?.clipboardTidy.undo() }
+        hud.onUndo = { [weak self] in
+            self?.diagnostics.event(DiagnosticEvent("dictation_undo", outcome: "tidy_undo"))
+            self?.clipboardTidy.undo()
+        }
         applyTidyKeys(OnboardingModel.activeTidyShortcuts(from: Prefs.tidyShortcuts, proEntitled: isProEntitled))
         if auth.isSignedIn && auth.user?.guest == true {
             Task { [weak self] in
@@ -482,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case .accessibilityMissing, .inputMonitoringMissing: return L("error.axPermission")
         case .network: return L("error.connectionLost")
         case .quotaExceeded: return L("error.quota")
+        case .server("rate_limited"): return L("error.rateLimited")
         case .server("audio_saved"): return L("dictation.audioSaved")
         case .server("audio_partial_saved"): return L("dictation.partialSaved")
         case .server("interrupted_saved"): return L("dictation.interruptedSaved")
@@ -496,7 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     static func action(_ e: EngineError) -> HUDAction {
         switch e {
-        case .server("audio_saved"), .server("audio_partial_saved"), .server("interrupted_saved"), .server("local_empty_saved"): return .retryTranscription
+        case .server("audio_saved"), .server("audio_partial_saved"), .server("interrupted_saved"), .server("local_empty_saved"), .server("rate_limited"): return .retryTranscription
         case .server("subscription_required_local_missing"): return .downloadLocalOrUpgrade
         case .server("subscription_required"), .server("STT_subscription_required"): return .openAccount
         case .server("local_model_missing"): return .openLocalModel

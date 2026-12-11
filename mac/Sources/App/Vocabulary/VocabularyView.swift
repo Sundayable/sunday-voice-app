@@ -347,7 +347,7 @@ struct ImportSheet: View {
                 HStack { Spacer(); Button(L("vocab.cancel")) { model.importStage = .idle }.buttonStyle(GhostButton())
                     Button(L("vocab.import.upload", "\(model.keep.count)")) { model.upload() }.buttonStyle(PrimaryButton()).disabled(model.keep.isEmpty) }
             case .done(let n):
-                Label { Text(verbatim: L("vocab.import.done", "\(n)")).font(Theme.text(14, medium: true)) } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.approval) }
+                Label { Text(verbatim: L("vocab.import.done", "\(n)")).font(Theme.text(14, medium: true)) } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.state(scheme)) }
                 HStack { Spacer(); Button(L("ob.continue")) { model.importStage = .idle }.buttonStyle(PrimaryButton()) }
             case .idle: EmptyView()
             }

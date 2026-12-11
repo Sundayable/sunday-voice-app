@@ -20,6 +20,9 @@ public final class LocalMeetingService: ObservableObject {
     @Published public private(set) var speakerModelReady: Bool
     /// The most recently completed transcript. `lastSavedURL` is set as soon as a recording is safe on disk.
     @Published public private(set) var lastTranscriptURL: URL?
+    @Published public private(set) var cohereNanoReady: Bool = false
+    @Published public private(set) var cohere2BReady: Bool = false
+    public let isAppleSilicon: Bool
     public var recordingContext: RecordingMeetingContext?
     public var onRecordingSaved: (() -> Void)?
     public var onTranscriptReady: ((URL) -> Void)?
@@ -28,6 +31,18 @@ public final class LocalMeetingService: ObservableObject {
     public var audioRetentionDays = 30
     public let transcriptDirectory: URL
     public let modelDirectory: URL
+    public let cohereStore: CohereModelStore
+    private let preferenceBox: MeetingPreferenceBox
+
+    public var enginePreference: MeetingEnginePreference {
+        get { preferenceBox.current }
+        set {
+            preferenceBox.current = newValue
+            refreshModelAvailability()
+        }
+    }
+
+    public var activeSpeechModelName: String { transcriber.speechModelName }
 
     private static var defaultSupportDirectory: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -44,6 +59,8 @@ public final class LocalMeetingService: ObservableObject {
     }
 
     private let transcriber: any MeetingTranscribing
+    private let adaptiveTranscriber: AdaptiveMeetingTranscriber?
+    private let cohereDownloader: CohereModelDownloader
     private let captureFactory: @MainActor () -> any MeetingCapturing
     private let workRoot: URL
     private var capture: (any MeetingCapturing)?
@@ -54,6 +71,7 @@ public final class LocalMeetingService: ObservableObject {
     private var transcriptionRun = UUID()
     private var deferred: Set<URL> = []
     private var consumer: Task<Void, Never>?
+    private var livePreviewTask: Task<Void, Never>?
     private var startup: Task<AsyncThrowingStream<MeetingChunk, Error>, Error>?
     private var modelSetup: Task<Void, Error>?
     private var stopping: Task<Void, Never>?
@@ -67,18 +85,42 @@ public final class LocalMeetingService: ObservableObject {
     private let beginTranscriptionActivity: @MainActor () -> () -> Void
     private let retryDelay: TimeInterval
 
-    public convenience init(transcriptDirectory: URL? = nil, modelDirectory: URL? = nil, workDirectory: URL? = nil) {
+    public convenience init(
+        transcriptDirectory: URL? = nil,
+        modelDirectory: URL? = nil,
+        workDirectory: URL? = nil,
+        cohereModelDirectory: URL? = nil,
+        enginePreference: MeetingEnginePreference = .whisperKit
+    ) {
         let modelDirectory = modelDirectory ?? Self.defaultModelDirectory
-        self.init(transcriber: WhisperMeetingTranscriber(directory: modelDirectory), transcriptDirectory: transcriptDirectory ?? Self.defaultTranscriptDirectory,
-                  modelDirectory: modelDirectory,
-                  workRoot: workDirectory ?? Self.defaultSupportDirectory.appendingPathComponent("MeetingCapture", isDirectory: true),
-                  captureFactory: {
-                      if #available(macOS 15.0, *) { return ScreenMeetingCapture() }
-                      return UnavailableMeetingCapture()
-                  })
+        let cohereStore = CohereModelStore(rootDirectory: cohereModelDirectory)
+        let box = MeetingPreferenceBox(enginePreference)
+        let adaptive = AdaptiveMeetingTranscriber(
+            whisperDirectory: modelDirectory,
+            cohereStore: cohereStore,
+            runtime: CohereMLXRuntime.shared,
+            preferenceProvider: { box.current }
+        )
+        self.init(
+            transcriber: adaptive,
+            adaptiveTranscriber: adaptive,
+            cohereStore: cohereStore,
+            preferenceBox: box,
+            transcriptDirectory: transcriptDirectory ?? Self.defaultTranscriptDirectory,
+            modelDirectory: modelDirectory,
+            workRoot: workDirectory ?? Self.defaultSupportDirectory.appendingPathComponent("MeetingCapture", isDirectory: true),
+            captureFactory: {
+                if #available(macOS 15.0, *) { return ScreenMeetingCapture() }
+                return UnavailableMeetingCapture()
+            }
+        )
     }
 
-    init(transcriber: any MeetingTranscribing, transcriptDirectory: URL, modelDirectory: URL, workRoot: URL,
+    init(transcriber: any MeetingTranscribing,
+         adaptiveTranscriber: AdaptiveMeetingTranscriber? = nil,
+         cohereStore: CohereModelStore = CohereModelStore(),
+         preferenceBox: MeetingPreferenceBox = MeetingPreferenceBox(.whisperKit),
+         transcriptDirectory: URL, modelDirectory: URL, workRoot: URL,
          captureFactory: @escaping @MainActor () -> any MeetingCapturing, retryDelay: TimeInterval = 1,
          workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
          beginTranscriptionActivity: @escaping @MainActor () -> () -> Void = {
@@ -87,6 +129,11 @@ public final class LocalMeetingService: ObservableObject {
              return { process.endActivity(activity) }
          }) {
         self.transcriber = transcriber
+        self.adaptiveTranscriber = adaptiveTranscriber
+        self.cohereStore = cohereStore
+        self.cohereDownloader = CohereModelDownloader(store: cohereStore)
+        self.preferenceBox = preferenceBox
+        self.isAppleSilicon = CohereMLXRuntime.isCurrentArchitectureSupported
         self.transcriptDirectory = transcriptDirectory
         self.modelDirectory = modelDirectory
         self.workRoot = workRoot
@@ -96,7 +143,58 @@ public final class LocalMeetingService: ObservableObject {
         self.beginTranscriptionActivity = beginTranscriptionActivity
         self.modelReady = transcriber.assetsAvailable
         self.speakerModelReady = transcriber.speakerAssetsAvailable
+        self.cohereNanoReady = cohereStore.isAvailable(.nano8Bit)
+        self.cohere2BReady = cohereStore.isAvailable(.full2B8Bit)
         self.processor = MeetingPostProcessor(root: transcriptDirectory, workRoot: workRoot, engine: transcriber)
+    }
+
+    public func refreshModelAvailability() {
+        modelReady = transcriber.assetsAvailable
+        speakerModelReady = transcriber.speakerAssetsAvailable
+        cohereNanoReady = cohereStore.isAvailable(.nano8Bit)
+        cohere2BReady = cohereStore.isAvailable(.full2B8Bit)
+    }
+
+    /// Explicit user-triggered download for a Cohere Transcribe 2 MLX variant (Nano 8-bit or 2B 8-bit).
+    /// Checksum-verified and stored under Application Support; never runs automatically.
+    public func prepareCohereModel(variant: CohereModelVariant) async throws {
+        guard phase == .idle || phase == .failed else { throw MeetingEngineError.busy }
+        let token = UUID()
+        operation = token
+        phase = .preparing
+        setupProgress = 0
+        statusMessage = "Downloading \(variant.displayName)…"
+        do {
+            let downloader = self.cohereDownloader
+            let modelSetup = Task { [weak self] in
+                _ = try await downloader.download(variant: variant) { [weak self] progress in
+                    Task { @MainActor in
+                        guard let self, self.operation == token else { return }
+                        self.setupProgress = progress
+                        self.statusMessage = progress < 0.96
+                            ? "Downloading \(variant.displayName) — \(Int(progress * 100))%"
+                            : "Verifying \(variant.displayName) checksums…"
+                    }
+                }
+            }
+            self.modelSetup = modelSetup
+            try await modelSetup.value
+            guard operation == token else { throw CancellationError() }
+            self.modelSetup = nil
+            refreshModelAvailability()
+            phase = .idle
+            setupProgress = 1
+            statusMessage = "\(variant.displayName) ready on this Mac."
+            startTranscription()
+        } catch {
+            if operation == token {
+                modelSetup = nil
+                refreshModelAvailability()
+                phase = .failed
+                statusMessage = Self.safeMessage(error, fallback: "Cohere model setup did not finish. Try setup again.")
+            }
+            throw error
+        }
     }
 
     /// True when a model download would add something: the speech model or voice separation is missing.
@@ -124,8 +222,7 @@ public final class LocalMeetingService: ObservableObject {
             try await modelSetup.value
             guard operation == token else { throw CancellationError() }
             self.modelSetup = nil
-            modelReady = transcriber.assetsAvailable
-            speakerModelReady = transcriber.speakerAssetsAvailable
+            refreshModelAvailability()
             phase = .idle
             setupProgress = 1
             statusMessage = "Speech models ready. Recordings are transcribed on this Mac."
@@ -133,8 +230,7 @@ public final class LocalMeetingService: ObservableObject {
         } catch {
             if operation == token {
                 modelSetup = nil
-                modelReady = transcriber.assetsAvailable
-                speakerModelReady = transcriber.speakerAssetsAvailable
+                refreshModelAvailability()
                 phase = .failed
                 statusMessage = Self.safeMessage(error, fallback: "Local model setup did not finish. Try setup again.")
             }
@@ -212,10 +308,14 @@ public final class LocalMeetingService: ObservableObject {
                     self?.elapsedSeconds = Date().timeIntervalSince(startedAt)
                 }
             }
-            // Each element is a finished audio file. Only its timing is noted here; nothing is decoded during the meeting.
+            // Each element is a finished audio file. Its timing is noted immediately; when Cohere is opted in
+            // on Apple Silicon with Nano 8-bit ready, also queue a non-blocking live preview pass.
             consumer = Task { [weak self] in
                 do {
-                    for try await chunk in chunks { try await store.observe(chunk) }
+                    for try await chunk in chunks {
+                        try await store.observe(chunk)
+                        self?.scheduleLivePreviewIfEnabled(for: chunk, token: token)
+                    }
                 } catch {
                     self?.failure = Self.safeMessage(error, fallback: MeetingEngineError.captureFailed.localizedDescription)
                     if self?.phase == .recording || self?.phase == .recovering {
@@ -268,6 +368,8 @@ public final class LocalMeetingService: ObservableObject {
         await capture?.stop()
         await consumer?.value
         consumer = nil
+        livePreviewTask?.cancel()
+        livePreviewTask = nil
         await gapWrite?.value
         gapWrite = nil
         var saved = false
@@ -452,7 +554,56 @@ public final class LocalMeetingService: ObservableObject {
         }
     }
 
+    private func scheduleLivePreviewIfEnabled(for chunk: MeetingChunk, token: UUID) {
+        guard isAppleSilicon,
+              enginePreference.usesCohere,
+              cohereNanoReady,
+              chunk.rms >= 0.0015,
+              let adaptiveTranscriber else { return }
+        let previous = livePreviewTask
+        livePreviewTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let assembled = await Task.detached {
+                MeetingAudioAssembler.samples(for: chunk.source, chunks: [chunk])
+            }.value
+            guard !Task.isCancelled, assembled.samples.count >= 1_600 else { return }
+            guard let text = await adaptiveTranscriber.transcribeLiveChunk(assembled.samples), !text.isEmpty else { return }
+            await MainActor.run {
+                guard let self, self.operation == token, self.phase == .recording || self.phase == .recovering else { return }
+                let segment = MeetingSegment(
+                    id: "live-\(chunk.id.uuidString)",
+                    source: chunk.source,
+                    startSeconds: chunk.startSeconds,
+                    endSeconds: chunk.startSeconds + chunk.durationSeconds,
+                    text: text,
+                    speaker: nil
+                )
+                self.segments.append(segment)
+                if self.segments.count > 200 {
+                    self.segments.removeFirst(self.segments.count - 200)
+                }
+            }
+        }
+    }
+
     private static func safeMessage(_ error: Error, fallback: String) -> String {
-        (error as? MeetingEngineError)?.localizedDescription ?? fallback
+        if let e = error as? MeetingEngineError { return e.localizedDescription }
+        if let e = error as? CohereModelDownloadError, let desc = e.errorDescription { return desc }
+        return fallback
+    }
+}
+
+final class MeetingPreferenceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: MeetingEnginePreference
+
+    init(_ initial: MeetingEnginePreference) {
+        self.value = initial
+    }
+
+    var current: MeetingEnginePreference {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
     }
 }

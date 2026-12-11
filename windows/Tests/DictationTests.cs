@@ -209,6 +209,70 @@ public sealed class DictationTests
         Assert.Null(chunker.Finish());
     }
 
+    [Fact]
+    public void EarlyLanguagePrefixSkipsLeadingSilenceAndFiresOnce()
+    {
+        var chunker = new LocalStreamingChunker();
+        chunker.Append(Quiet(1.0));
+        Assert.Null(chunker.TryTakeLanguagePrefix());
+
+        chunker.Append(Tone(1.0));
+        Assert.Null(chunker.TryTakeLanguagePrefix());
+
+        chunker.Append(Tone(0.6));
+        byte[]? prefix = chunker.TryTakeLanguagePrefix();
+        Assert.NotNull(prefix);
+        // Leading 1.0 s silence is trimmed; only active speech from the first loud frame onward is returned.
+        Assert.InRange(prefix.Length / 96_000.0, 1.55, 1.65);
+
+        // One-shot per recording session.
+        chunker.Append(Tone(2.0));
+        Assert.Null(chunker.TryTakeLanguagePrefix());
+    }
+
+    [Fact]
+    public async Task LocalStreamingSessionReusesEarlyDetectedLanguageAcrossChunksAndTail()
+    {
+        var stub = new StubLocalTranscriber(detect: (_, _) => Task.FromResult<string?>("ko"));
+        var session = new LocalStreamingSession(stub, "auto", CancellationToken.None);
+
+        // First 2 s of active speech triggers early background detection.
+        byte[] head = [.. Quiet(0.4), .. Tone(2.0)];
+        session.Append(head, head.Length);
+
+        // Continue speaking past 10 s pause so both a committed chunk and a final tail are transcribed.
+        byte[] mid = [.. Tone(9.0), .. Quiet(0.35)];
+        session.Append(mid, mid.Length);
+        byte[] tail = Tone(1.5);
+        session.Append(tail, tail.Length);
+
+        string? result = await session.FinishAsync(null);
+        Assert.False(session.Failed);
+        Assert.Equal("ok ok", result);
+        Assert.Equal(1, stub.DetectCalls);
+        Assert.Equal(["ko", "ko"], stub.TranscribeLanguages);
+    }
+
+    [Fact]
+    public async Task LocalStreamingSessionFallsBackToAutoWhenEarlyDetectionFailsOrTurnIsShort()
+    {
+        var failing = new StubLocalTranscriber(detect: (_, _) => throw new InvalidOperationException("transient"));
+        var session1 = new LocalStreamingSession(failing, "auto", CancellationToken.None);
+        byte[] twoSec = Tone(2.0);
+        session1.Append(twoSec, twoSec.Length);
+        Assert.Equal("ok", await session1.FinishAsync(null));
+        Assert.False(session1.Failed);
+        Assert.Equal(["auto"], failing.TranscribeLanguages);
+
+        var shortStub = new StubLocalTranscriber(detect: (_, _) => Task.FromResult<string?>("en"));
+        var session2 = new LocalStreamingSession(shortStub, "auto", CancellationToken.None);
+        byte[] oneSec = Tone(1.0);
+        session2.Append(oneSec, oneSec.Length);
+        Assert.Equal("ok", await session2.FinishAsync(null));
+        Assert.Equal(0, shortStub.DetectCalls);
+        Assert.Equal(["auto"], shortStub.TranscribeLanguages);
+    }
+
     [Theory]
     [InlineData(1.0, 50, "hud.processing")]
     [InlineData(2.4, -1, "hud.processing.elapsed")]
@@ -233,6 +297,12 @@ public sealed class DictationTests
         Assert.Equal(1, LocalSpeech.ParseDiscrete(dandesktop));
         Assert.Null(LocalSpeech.ParseDiscrete(["ggml_vulkan: 0 = Intel(R) Iris(R) Xe Graphics | uma: 1 | fp16: 1"]));
         Assert.Null(LocalSpeech.ParseDiscrete([]));
+
+        Assert.True(LocalSpeech.ShouldReloadForDiscreteGpu(found: 1, flashAttention: false));
+        Assert.True(LocalSpeech.ShouldReloadForDiscreteGpu(found: 1, flashAttention: true));
+        Assert.True(LocalSpeech.ShouldReloadForDiscreteGpu(found: 0, flashAttention: true));
+        Assert.False(LocalSpeech.ShouldReloadForDiscreteGpu(found: 0, flashAttention: false));
+        Assert.False(LocalSpeech.ShouldReloadForDiscreteGpu(found: null, flashAttention: true));
     }
 
     [Fact]
@@ -564,8 +634,7 @@ public sealed class DictationTests
     public async Task LiveCohereCrispAsrIntegrationWhenEnabled()
     {
         if (Environment.GetEnvironmentVariable("SV_LIVE_CRISPASR_TEST") != "1") return;
-        string modelsDir = Environment.GetEnvironmentVariable("SV_LIVE_MODELS_DIR")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "crispasr");
+        string modelsDir = Environment.GetEnvironmentVariable("SV_LIVE_MODELS_DIR") ?? @"C:\Users\Dan\.cache\crispasr";
         string fixturesDir = Environment.GetEnvironmentVariable("SV_LIVE_FIXTURES_DIR") ?? "";
         string reportPath = Environment.GetEnvironmentVariable("SV_LIVE_REPORT_PATH") ?? "";
         bool cpuOnly = Environment.GetEnvironmentVariable("SV_LIVE_CPU_ONLY") == "1";
@@ -699,6 +768,29 @@ public sealed class DictationTests
     {
         public string BackendName => "cohere_v2";
         public string Transcribe(float[] pcm16k, string language) => transcribe(pcm16k, language);
+        public void Dispose() { }
+    }
+
+    private sealed class StubLocalTranscriber(Func<byte[], CancellationToken, Task<string?>> detect) : ILocalTranscriber
+    {
+        public int DetectCalls { get; private set; }
+        public List<string> TranscribeLanguages { get; } = [];
+        public string EngineName => "Stub";
+        public bool IsReady => true;
+        public bool IsDownloading => false;
+        public bool Prewarmed => true;
+        public Task DownloadAsync(IProgress<int> progress, CancellationToken cancellation) => Task.CompletedTask;
+        public Task PrewarmAsync(string language, CancellationToken cancellation) => Task.CompletedTask;
+        public Task<string?> DetectLanguageAsync(byte[] audio, CancellationToken cancellation)
+        {
+            DetectCalls++;
+            return detect(audio, cancellation);
+        }
+        public Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation)
+        {
+            TranscribeLanguages.Add(language);
+            return Task.FromResult("ok");
+        }
         public void Dispose() { }
     }
 }
