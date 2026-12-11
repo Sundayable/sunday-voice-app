@@ -9,20 +9,25 @@ internal sealed class LocalStreamingChunker
     internal const int BytesPerSecond = Audio.CaptureRate * sizeof(short);
     private const int Frame = BytesPerSecond / 20; // 50 ms
     internal const int MinimumTailBytes = BytesPerSecond / 10; // 0.1 s
-    private readonly int minChunkBytes, maxChunkBytes, pauseQuietBytes, valleySearchBytes;
+    internal const double EarlyDetectSpeechSeconds = 1.5;
+    private readonly int minChunkBytes, maxChunkBytes, pauseQuietBytes, valleySearchBytes, earlyDetectSpeechBytes;
     private readonly double quietThreshold;
     private readonly MemoryStream buffer = new();
     private int quietBytes;
+    private int speechStartOffset = -1;
+    private int speechBytes;
+    private bool earlyDetectTaken;
 
     internal int Committed { get; private set; }
 
     internal LocalStreamingChunker(double minChunkSeconds = 10, double maxChunkSeconds = 22, double pauseQuietSeconds = 0.30,
-        double quietAmplitudeThreshold = 140, double valleySearchSeconds = 3)
+        double quietAmplitudeThreshold = 140, double valleySearchSeconds = 3, double earlyDetectSpeechSeconds = EarlyDetectSpeechSeconds)
     {
         minChunkBytes = Math.Max(MinimumTailBytes, Even((int)(minChunkSeconds * BytesPerSecond)));
         maxChunkBytes = Math.Max(minChunkBytes, Even((int)(maxChunkSeconds * BytesPerSecond)));
         pauseQuietBytes = Math.Max(Frame, Even((int)(pauseQuietSeconds * BytesPerSecond)));
         valleySearchBytes = Math.Max(Frame, Even((int)(valleySearchSeconds * BytesPerSecond)));
+        earlyDetectSpeechBytes = Math.Max(Frame, Even((int)(earlyDetectSpeechSeconds * BytesPerSecond)));
         quietThreshold = quietAmplitudeThreshold;
     }
 
@@ -33,8 +38,18 @@ internal sealed class LocalStreamingChunker
         for (int offset = 0; offset < pcm.Length; offset += Frame)
         {
             var slice = pcm.Slice(offset, Math.Min(Frame, pcm.Length - offset));
+            int frameStart = (int)buffer.Length;
             buffer.Write(slice);
-            if (MeanAbs(slice) < quietThreshold) quietBytes += slice.Length; else quietBytes = 0;
+            if (MeanAbs(slice) < quietThreshold)
+            {
+                quietBytes += slice.Length;
+            }
+            else
+            {
+                quietBytes = 0;
+                if (speechStartOffset < 0) speechStartOffset = frameStart;
+                speechBytes += slice.Length;
+            }
             if (buffer.Length >= minChunkBytes && quietBytes >= pauseQuietBytes)
             {
                 emitted.Add(buffer.ToArray());
@@ -53,6 +68,17 @@ internal sealed class LocalStreamingChunker
         return emitted;
     }
 
+    /// Returns a one-time snapshot starting at the first active speech frame once enough speech
+    /// has accumulated to run background language detection while the user is still talking.
+    internal byte[]? TryTakeLanguagePrefix()
+    {
+        if (earlyDetectTaken || Committed > 0 || speechStartOffset < 0 || speechBytes < earlyDetectSpeechBytes)
+            return null;
+        earlyDetectTaken = true;
+        byte[] all = buffer.ToArray();
+        return speechStartOffset == 0 ? all : all[speechStartOffset..];
+    }
+
     /// Remaining tail on key release. Tiny trailing noise after committed chunks is dropped.
     internal byte[]? Finish()
     {
@@ -66,6 +92,8 @@ internal sealed class LocalStreamingChunker
     {
         buffer.SetLength(0);
         quietBytes = 0;
+        speechStartOffset = -1;
+        speechBytes = 0;
     }
 
     internal static double MeanAbs(ReadOnlySpan<byte> pcm)
@@ -95,13 +123,16 @@ internal sealed class LocalStreamingChunker
 }
 
 /// Transcribes committed chunks on a serialized background worker while the user keeps speaking,
-/// so only the tail is left after release. Any chunk error makes the caller fall back to the full audio.
+/// and detects the {ko, en} language once on the first speech prefix so key release skips the
+/// extra encoder pass (and wakes an idle discrete GPU before speech ends). Any chunk error makes
+/// the caller fall back to the full audio.
 internal sealed class LocalStreamingSession(ILocalTranscriber speech, string language, CancellationToken cancellation)
 {
     private readonly LocalStreamingChunker chunker = new();
     private readonly object gate = new();
     private readonly List<string> texts = [];
     private Task worker = Task.CompletedTask;
+    private string? resolvedLanguage = language is "ko" or "en" ? language : null;
     private volatile bool failed;
 
     internal bool Failed => failed;
@@ -112,7 +143,10 @@ internal sealed class LocalStreamingSession(ILocalTranscriber speech, string lan
         if (failed) return;
         lock (gate)
         {
-            foreach (var chunk in chunker.Append(pcm.AsSpan(0, count))) Enqueue(chunk, null);
+            var chunks = chunker.Append(pcm.AsSpan(0, count));
+            if (resolvedLanguage is null && chunks.Count == 0 && chunker.TryTakeLanguagePrefix() is { } prefix)
+                EnqueueLanguageDetection(prefix);
+            foreach (var chunk in chunks) Enqueue(chunk, null);
         }
     }
 
@@ -130,13 +164,32 @@ internal sealed class LocalStreamingSession(ILocalTranscriber speech, string lan
         return string.Join(" ", texts.Where(t => t.Length > 0));
     }
 
+    private void EnqueueLanguageDetection(byte[] prefix)
+    {
+        worker = worker.ContinueWith(async previous =>
+        {
+            if (previous.IsFaulted || failed || resolvedLanguage is not null) return;
+            try
+            {
+                string? detected = await speech.DetectLanguageAsync(prefix, cancellation);
+                if (detected is "ko" or "en") resolvedLanguage = detected;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { /* Non-fatal: TranscribeAsync falls back to auto-detection. */ }
+        }, cancellation, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+    }
+
     private void Enqueue(byte[] chunk, IProgress<int>? progress)
     {
         worker = worker.ContinueWith(async previous =>
         {
             if (previous.IsFaulted) { failed = true; return; }
             if (failed || chunk.Length < Audio.MinBytes / 2) return;
-            try { texts.Add(await speech.TranscribeAsync(chunk, language, progress, cancellation)); }
+            try
+            {
+                string activeLanguage = resolvedLanguage ?? language;
+                texts.Add(await speech.TranscribeAsync(chunk, activeLanguage, progress, cancellation));
+            }
             catch (OperationCanceledException) { throw; }
             catch (Exception) { failed = true; }
         }, cancellation, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();

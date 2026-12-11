@@ -117,6 +117,12 @@ final class HandsFreeTests: XCTestCase {
         XCTAssertFalse(HandsFreeShortcutInstaller.matchesInstalledShortcutList("Polished!\nWeather\nTimer"))
     }
 
+    func testBundledKoreanShortcutResourceUsesPureAsciiFilename() throws {
+        let url = try XCTUnwrap(HandsFreeShortcutInstaller.bundledShortcutURL(isKorean: true))
+        XCTAssertTrue(url.lastPathComponent.allSatisfy(\.isASCII), "Non-ASCII bundled resource breaks third-party unzip signatures: \(url.lastPathComponent)")
+        XCTAssertEqual(HandsFreeShortcutInstaller.preferredShortcutName(isKorean: true), "Sunday Voice 받아쓰기 시작")
+    }
+
     func testHandsFreeBridgeRecordsTriggersLivePhaseAndTestTranscript() {
         let bridge = HandsFreeCursorBridge()
         bridge.isTestArmed = true

@@ -90,10 +90,10 @@ struct ModeBadge: View {
                 .font(Theme.label(9.5))
         }
         .padding(.horizontal, 7).padding(.vertical, 3)
-        .foregroundStyle(kind == .freeAndPro ? Theme.approval : (kind == .proOnly || kind == .advancedOptional ? Theme.text(scheme) : Theme.muted(scheme)))
+        .foregroundStyle(kind == .freeAndPro ? Theme.state(scheme) : (kind == .proOnly || kind == .advancedOptional ? Theme.text(scheme) : Theme.muted(scheme)))
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.well(scheme)))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(
-            kind == .freeAndPro ? Theme.approval.opacity(0.45) : (kind == .proOnly ? Theme.structure(scheme).opacity(0.45) : Theme.rule(scheme)), lineWidth: 1))
+            kind == .freeAndPro ? Theme.state(scheme).opacity(0.45) : (kind == .proOnly ? Theme.structure(scheme).opacity(0.45) : Theme.rule(scheme)), lineWidth: 1))
     }
 }
 
@@ -108,7 +108,7 @@ struct CapturePrompt: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
-                Circle().fill(Theme.approval).frame(width: 8, height: 8)
+                Circle().fill(Theme.state(scheme)).frame(width: 8, height: 8)
                 Text(verbatim: L("keys.capture.prompt"))
                     .font(Theme.text(13.5, medium: true))
                     .fixedSize(horizontal: false, vertical: true)
@@ -167,7 +167,7 @@ struct ShortcutCaptureBox: View {
             .padding(.horizontal, 12).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 10).fill(Theme.well(scheme)))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(lit ? Theme.approval : Theme.rule(scheme), lineWidth: lit ? 1.5 : 1))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(lit ? Theme.state(scheme) : Theme.rule(scheme), lineWidth: lit ? 1.5 : 1))
             .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
@@ -239,7 +239,7 @@ private struct ConversionPreviewBox: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.approval)
+                    .foregroundStyle(Theme.state(scheme))
                 Text(verbatim: output)
                     .font(Theme.text(12.5, medium: true))
                     .foregroundStyle(Theme.text(scheme))
@@ -472,7 +472,7 @@ struct KeyTestRow: View {
             if hasContent { Rectangle().fill(Theme.rule(scheme)).frame(height: 1) }
             if test.ok {
                 Label { Text(verbatim: L("keys.test.ok")).font(Theme.text(12.5, medium: true)) } icon: { Image(systemName: "checkmark.circle.fill") }
-                    .foregroundStyle(Theme.approval)
+                    .foregroundStyle(Theme.state(scheme))
             } else if let other = test.other {
                 HStack(spacing: 10) {
                     Text(verbatim: L("keys.test.other", OnboardingModel.describe(other))).font(Theme.text(12.5, medium: true))
@@ -482,7 +482,7 @@ struct KeyTestRow: View {
                 }
             } else if test.listening {
                 HStack(spacing: 8) {
-                    Circle().fill(Theme.approval).frame(width: 7, height: 7).opacity(0.85)
+                    Circle().fill(Theme.state(scheme)).frame(width: 7, height: 7).opacity(0.85)
                     Text(verbatim: L("keys.test.prompt")).font(Theme.text(12.5, medium: true))
                 }
             } else if context == .settings {
@@ -660,11 +660,11 @@ struct KeyStatusLine: View {
         } else if let confirmation = model.capturedConfirmation {
             Label { Text(verbatim: confirmation).font(Theme.text(12.5, medium: true)).fixedSize(horizontal: false, vertical: true) }
                 icon: { Image(systemName: "checkmark.circle.fill") }
-                .foregroundStyle(Theme.approval)
+                .foregroundStyle(Theme.state(scheme))
         } else if let captured = model.captured {
             Label { Text(verbatim: L("keys.capture.saved", captured)).font(Theme.text(12.5, medium: true)) }
                 icon: { Image(systemName: "checkmark.circle.fill") }
-                .foregroundStyle(Theme.approval)
+                .foregroundStyle(Theme.state(scheme))
         }
     }
 }

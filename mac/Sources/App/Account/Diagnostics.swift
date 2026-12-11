@@ -75,11 +75,18 @@ final class Diagnostics: ObservableObject {
         for key in settingKeys where next[key] != settings[key] { event(DiagnosticEvent("settings_change"), extra: ["setting": key]) }
         settings = next
     }
-    func event(_ event: DiagnosticEvent, extra: [String: Any] = [:]) {
-        var meta = metadata.merging(extra) { _, new in new }
+    static func metadataPayload(for event: DiagnosticEvent, base: [String: Any], extra: [String: Any] = [:]) -> [String: Any] {
+        var meta = base.merging(extra) { _, new in new }
         if let value = event.durationMS { meta["duration_ms"] = value }
         if let value = event.latencyMS { meta["latency_ms"] = value }
         if let value = event.errorCode { meta["error_code"] = String(value.prefix(100)) }
+        if let value = event.outcome { meta["outcome"] = String(value.prefix(64)) }
+        if let value = event.mode { meta["mode"] = String(value.prefix(32)) }
+        if let value = event.appBundleID { meta["app_bundle_id"] = String(value.prefix(120)) }
+        return meta
+    }
+    func event(_ event: DiagnosticEvent, extra: [String: Any] = [:]) {
+        let meta = Self.metadataPayload(for: event, base: metadata, extra: extra)
         var body: [String: Any] = ["id": UUID().uuidString, "name": event.name, "metadata": meta]
         if let id = event.turnID {
             body["turn_id"] = id
@@ -236,7 +243,7 @@ struct BugReportView: View {
                 } icon: {
                     Image(systemName: "checkmark.circle.fill")
                 }
-                .foregroundStyle(Theme.approval)
+                .foregroundStyle(Theme.state(scheme))
             }
             if let failure {
                 Text(verbatim: failure).font(Theme.text(12.5)).foregroundStyle(.red)

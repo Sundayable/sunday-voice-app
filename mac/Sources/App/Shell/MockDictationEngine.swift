@@ -22,7 +22,14 @@ final class MockDictationEngine: DictationEngineProtocol {
     var sendByVoiceEnabled = true
     var sendByVoicePhrases: [String] = EndPhrase.defaultSendPhrases
     var sendByVoiceAllApps = false
-    func updateTriggers(_ triggers: [TriggerKind]) {}
+    var takenHotkeys: Set<String> = []
+    @discardableResult
+    func updateTriggers(_ triggers: [TriggerKind]) -> [TriggerKind] {
+        triggers.filter {
+            if case .key = $0 { return takenHotkeys.contains($0.inputKey) }
+            return false
+        }
+    }
     func updateSoundsEnabled(_ enabled: Bool) {}
     func updateKeepTranscriptOnClipboard(_ enabled: Bool) {}
     func updateRecentContextEnabled(_ enabled: Bool) {}

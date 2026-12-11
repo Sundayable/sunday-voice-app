@@ -38,6 +38,7 @@ internal sealed class VoiceTray : ApplicationContext
     private readonly HashSet<string> recordedSteps = [];
     private readonly HangWatchdogTracker hangTracker = new(NowSeconds());
     private LocalStreamingSession? streaming;
+    private CancellationTokenSource? dictationCancel;
     private SettingsWindow? settingsWindow;
     private Onboarding? onboarding;
     private FeedbackDialog? feedbackDialog;
@@ -675,11 +676,14 @@ internal sealed class VoiceTray : ApplicationContext
         }
         var current = new Microphone(MicrophoneIndex(), finishInCloud ? Audio.MaxSeconds : Audio.LocalMaxSeconds);
         current.Level += overlay.SetLevel;
-        streaming = finishInCloud ? null : new LocalStreamingSession(Engine, LocalSpeech.ResolveActionLanguage(action), closing.Token);
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+        streaming = finishInCloud ? null : new LocalStreamingSession(Engine, LocalSpeech.ResolveActionLanguage(action), cancel.Token);
         if (streaming is { } session) current.Data += session.Append;
         try { current.Start(); }
         catch (Exception error) when (error is NAudio.MmException or InvalidOperationException)
         {
+            cancel.Dispose();
+            streaming = null;
             current.Dispose();
             overlay.Show(PillState.Error, Get("MicFailed"));
             RecordDiagnosticError("mic_denied");
@@ -689,11 +693,12 @@ internal sealed class VoiceTray : ApplicationContext
         currentAction = action;
         target = destination;
         microphone = current;
+        dictationCancel = cancel;
         duration.Interval = (finishInCloud ? Audio.MaxSeconds : Audio.LocalMaxSeconds) * 1000;
         duration.Start();
         overlay.Show(PillState.Listening, action: action);
         Changed?.Invoke();
-        _ = FinishRecordingAsync(current, action);
+        _ = FinishRecordingAsync(current, action, cancel);
     }
 
     private void StopRecording()
@@ -709,13 +714,14 @@ internal sealed class VoiceTray : ApplicationContext
         if (microphone is not { } current) return;
         current.Level -= overlay.SetLevel;
         cancelled = current;
+        dictationCancel?.Cancel();
         StopRecording();
         overlay.Show(PillState.Hidden);
     }
 
     private Microphone? cancelled;
 
-    private async Task FinishRecordingAsync(Microphone current, VoiceAction action)
+    private async Task FinishRecordingAsync(Microphone current, VoiceAction action, CancellationTokenSource cancel)
     {
         bool usedCloud = finishInCloud;
         var session = streaming;
@@ -781,7 +787,7 @@ internal sealed class VoiceTray : ApplicationContext
                     cancellation: closing.Token));
             }
         }
-        catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested || cancel.IsCancellationRequested) { }
         catch (ServiceError failure)
         {
             string errCode = (int)failure.Status switch
@@ -811,8 +817,10 @@ internal sealed class VoiceTray : ApplicationContext
             if (microphone == current) microphone = null;
             if (streaming == session) streaming = null;
             if (cancelled == current) cancelled = null;
+            if (dictationCancel == cancel) dictationCancel = null;
             duration.Stop();
             current.Dispose();
+            cancel.Dispose();
             busy = false;
             Changed?.Invoke();
         }
@@ -913,6 +921,7 @@ internal sealed class VoiceTray : ApplicationContext
     protected override void ExitThreadCore()
     {
         closing.Cancel();
+        Paste.CancelPendingRestore();
         Hooks?.Dispose();
         StopRecording();
         tray.Visible = false;
