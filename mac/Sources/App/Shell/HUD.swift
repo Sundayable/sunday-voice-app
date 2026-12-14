@@ -175,21 +175,26 @@ final class HUD {
 
     /// Renders a pill state to PNG (gallery / plan page), light or dark.
     static func snapshot(_ state: HUDState, dark: Bool, level: [Float] = []) -> NSBitmapImageRep? {
-        let model = HUDModel(); model.state = state
-        if !level.isEmpty { model.levels = level }
-        // Rendered over a neutral app-like backdrop so the hairline and shadow read as they would on screen.
-        let backdrop = dark ? Color(red: 0.13, green: 0.13, blue: 0.15) : Color(red: 0.93, green: 0.93, blue: 0.94)
-        let host = NSHostingView(rootView: HUDView(model: model, onPaste: {}, onDiscard: {}, onAction: { _ in }, onUndo: {}).background(backdrop))
-        host.frame = NSRect(origin: .zero, size: host.fittingSize)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.backgroundColor = .clear
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        return rep
+        autoreleasepool {
+            let model = HUDModel(); model.state = state
+            if !level.isEmpty { model.levels = level }
+            // Rendered over a neutral app-like backdrop so the hairline and shadow read as they would on screen.
+            let backdrop = dark ? Color(red: 0.13, green: 0.13, blue: 0.15) : Color(red: 0.93, green: 0.93, blue: 0.94)
+            let host = NSHostingView(rootView: HUDView(model: model, onPaste: {}, onDiscard: {}, onAction: { _ in }, onUndo: {}).background(backdrop))
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.backgroundColor = .clear
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+            if let rep { host.cacheDisplay(in: host.bounds, to: rep) }
+            window.contentView = nil
+            window.close()
+            return rep
+        }
     }
 }
 
@@ -242,15 +247,16 @@ struct HUDView: View {
     // Near-solid brand surface (Card / Ink) with a hairline and a soft lift: legible over any app,
     // quiet enough to flash on and off all day.
     private var dark: Bool { scheme == .dark }
-    private var surface: Color { dark ? Theme.ink : Theme.card }
-    private var hairline: Color { dark ? Theme.paper.opacity(0.12) : Theme.ink.opacity(0.10) }
+    private var surface: Color { dark ? Theme.nightPanel : Theme.card }
+    private var hairline: Color { dark ? Theme.paper.opacity(0.16) : Theme.ink.opacity(0.14) }
     private var fg: Color { Theme.text(scheme) }
     private var quiet: Color { Theme.muted(scheme) }
 
     var body: some View {
-        let pill = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        // Pill (radius just under height/2: macOS 26 strokeBorder artefact on true capsules).
+        let pill = RoundedRectangle(cornerRadius: 15.5, style: .continuous)
         HStack(spacing: 9) { content }
-            .padding(.leading, 11).padding(.trailing, 12)
+            .padding(.leading, 13).padding(.trailing, 14)
             .frame(height: 32)
             .background(pill.fill(surface.opacity(0.97)))
             .overlay(pill.strokeBorder(hairline, lineWidth: 1))
@@ -294,10 +300,10 @@ struct HUDView: View {
             .monospacedDigit()
             modeTag(mode)
         case .done:
-            Image(systemName: "checkmark").font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.approval)
+            Image(systemName: "checkmark").font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.state(scheme))
             Text(verbatim: L("hud.done")).font(Theme.text(13, medium: true))
         case .copied:
-            Image(systemName: "doc.on.clipboard").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.approval)
+            Image(systemName: "doc.on.clipboard").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.state(scheme))
             Text(verbatim: L("hud.copied")).font(Theme.text(13, medium: true))
         case .pending:
             Image(systemName: "doc.on.clipboard").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(quiet)
@@ -308,7 +314,7 @@ struct HUDView: View {
             Dots(animate: !reduceMotion, color: quiet).frame(width: 18)
             Text(verbatim: L("hud.tidying")).font(Theme.text(13, medium: true))
         case .tidied:
-            Image(systemName: "checkmark").font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.approval)
+            Image(systemName: "checkmark").font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.state(scheme))
             Text(verbatim: L("hud.tidied")).font(Theme.text(13, medium: true))
             pillButton(L("hud.button.undo"), primary: false, action: onUndo)
         case .tidyUnchanged:
@@ -318,7 +324,7 @@ struct HUDView: View {
             Image(systemName: "arrow.uturn.backward").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(quiet)
             Text(verbatim: L("hud.tidyRestored")).font(Theme.text(13, medium: true))
         case .updated(let version):
-            Image(systemName: "sparkles").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.approval)
+            Image(systemName: "sparkles").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.state(scheme))
             Text(verbatim: L("hud.updated", version)).font(Theme.text(13, medium: true))
             pillButton(L("hud.button.whatsNew"), primary: true) { onAction(.openWhatsNew) }
         case .diagnosticsNotice:
@@ -350,11 +356,13 @@ struct HUDView: View {
 
     /// Mode as a quiet tinted label (no outline, no capitals).
     private func modeTag(_ mode: String) -> some View {
-        Text(verbatim: mode == "bilingual" ? L("hud.mode.bilingual") : L("hud.mode.english"))
-            .font(Theme.text(11, medium: true))
-            .foregroundStyle(quiet)
-            .padding(.horizontal, 6).frame(height: 18)
-            .background(RoundedRectangle(cornerRadius: 5).fill(fg.opacity(dark ? 0.10 : 0.06)))
+        // v2.2: hairline divider + plain muted text (DESIGN §6.4 option I), never a filled tag.
+        HStack(spacing: 9) {
+            Rectangle().fill(hairline).frame(width: 1, height: 14)
+            Text(verbatim: mode == "bilingual" ? L("hud.mode.bilingual") : L("hud.mode.english"))
+                .font(Theme.text(12.5, medium: true))
+                .foregroundStyle(quiet)
+        }
     }
 
     private func pillButton(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {

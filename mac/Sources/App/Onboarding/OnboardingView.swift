@@ -11,7 +11,7 @@ struct OnboardingView: View {
         HStack(spacing: 0) {
             Rail(step: model.step, steps: model.visibleSteps)
                 .frame(width: 196)
-                .background(scheme == .dark ? Theme.ink.opacity(0.55) : Theme.surface.opacity(0.6))
+                .background(scheme == .dark ? Theme.nightPanel : Theme.band)
             Rectangle().fill(Theme.rule(scheme)).frame(width: 1)
             VStack(spacing: 0) {
                 ScrollView(.vertical, showsIndicators: true) {
@@ -60,20 +60,13 @@ private struct Rail: View {
             Text(verbatim: L("ob.rail.setup").uppercased()).font(Theme.label(10.5)).foregroundStyle(Theme.muted(scheme))
                 .padding(.bottom, 20).padding(.leading, 8)
             ForEach(steps) { s in
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle().fill(s.rawValue < step.rawValue ? Theme.approval : (s == step ? Theme.structure(scheme) : Color.clear))
-                        Circle().strokeBorder(s.rawValue <= step.rawValue ? Color.clear : Theme.rule(scheme), lineWidth: 1.5)
-                        if s.rawValue < step.rawValue {
-                            Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.paper)
-                        } else {
-                            Text(verbatim: "\((steps.firstIndex(of: s) ?? 0) + 1)").font(Theme.label(10))
-                                .foregroundStyle(s == step ? Theme.onStructure(scheme) : Theme.muted(scheme))
-                        }
-                    }
-                    .frame(width: 20, height: 20)
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    // v2.2: numbered rows in mono, no circles or check badges.
+                    Text(verbatim: String(format: "%02d", (steps.firstIndex(of: s) ?? 0) + 1)).font(Theme.label(11))
+                        .foregroundStyle(s.rawValue <= step.rawValue ? Theme.text(scheme) : Theme.muted(scheme))
+                        .frame(width: 20, alignment: .leading)
                     Text(verbatim: L(s.railKey)).font(Theme.text(13.5, medium: s == step))
-                        .foregroundStyle(s == step ? Theme.text(scheme) : Theme.muted(scheme))
+                        .foregroundStyle(s.rawValue <= step.rawValue ? Theme.text(scheme) : Theme.muted(scheme))
                 }
                 .padding(.vertical, 6).padding(.horizontal, 8)
             }
@@ -144,36 +137,33 @@ extension OnboardingModel {
     }
 }
 
-/// Brand primary action: Ink button, 2px Ink border, 3px hard offset, Gabarito 600.
-/// Keeps cornerRadius strictly below height/2 to avoid macOS 26 semicircle strokeBorder edge artifacts.
+/// v2.2 primary action: Ink pill, Paper text, Satoshi, soft shadow (DESIGN.md §8). No border, no hard offset.
 struct PrimaryButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorScheme) private var scheme
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
-        let pill = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return configuration.label.font(Theme.display(14.5, semibold: true))
             .padding(.horizontal, 22).frame(minHeight: 40)
             .foregroundStyle(Theme.onStructure(scheme))
-            .background(pill.fill(Theme.structure(scheme)))
-            .overlay(pill.strokeBorder(Theme.structure(scheme), lineWidth: 2))
-            .background(pill.fill(Theme.structure(scheme).opacity(0.2)).offset(x: pressed ? 1 : 3, y: pressed ? 1 : 3))
-            .offset(x: pressed ? 2 : 0, y: pressed ? 2 : 0)
-            .padding(.trailing, 3).padding(.bottom, 3)
+            .background(Capsule(style: .continuous).fill(Theme.structure(scheme)))
+            .shadow(color: Theme.ink.opacity(pressed ? 0.2 : 0.35), radius: pressed ? 4 : 8, x: 0, y: pressed ? 2 : 5)
+            .offset(y: pressed ? 1 : 0)
+            .padding(.bottom, 4)
             .opacity(enabled ? 1 : 0.35)
-            .contentShape(pill)
+            .contentShape(Capsule())
     }
 }
 
-/// Secondary action: outlined button, same geometry, no fill.
+/// Secondary action: transparent pill with a 1px hairline (radius kept just under height/2: macOS 26 stroke artefact).
 struct GhostButton: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
     func makeBody(configuration: Configuration) -> some View {
-        let pill = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let pill = RoundedRectangle(cornerRadius: 17, style: .continuous)
         configuration.label.font(Theme.display(13.5, semibold: true))
             .padding(.horizontal, 18).frame(minHeight: 36)
             .foregroundStyle(Theme.text(scheme))
-            .overlay(pill.strokeBorder(Theme.structure(scheme).opacity(configuration.isPressed ? 0.5 : 1), lineWidth: 2))
+            .overlay(pill.strokeBorder(Theme.structure(scheme).opacity(configuration.isPressed ? 0.15 : 0.24), lineWidth: 1))
             .contentShape(pill)
     }
 }
@@ -193,32 +183,30 @@ struct StepHeader: View {
     }
 }
 
-/// Interface card (12px radius, Line border); `highlighted` = proof card (2px Ink border + 4px hard offset).
+/// v2.2 panel: Card fill, 1px hairline, 18px radius. `highlighted` = selected choice: 1px Ink border + soft shadow.
 struct Card<Content: View>: View {
     var highlighted = false
     @ViewBuilder var content: Content
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         content.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.panel(scheme)))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(highlighted ? Theme.structure(scheme) : Theme.rule(scheme), lineWidth: highlighted ? 2 : 1))
-            .background(RoundedRectangle(cornerRadius: 12).fill(highlighted ? (scheme == .dark ? Color.black.opacity(0.6) : Theme.ink) : Color.clear).offset(x: 4, y: 4))
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.panel(scheme)))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(highlighted ? Theme.structure(scheme) : Theme.rule(scheme), lineWidth: 1))
+            .shadow(color: Color(red: 70/255, green: 45/255, blue: 10/255).opacity(highlighted ? 0.16 : 0), radius: 12, x: 0, y: 8)
     }
 }
 
-/// Compact status object (pill). Approval green only for a granted/connected state.
+/// Status line (v2.2: plain text, never a filled pill). A check glyph marks a granted/connected state.
 struct Chip: View {
     let text: String
     let ok: Bool
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: ok ? "checkmark" : "circle.dotted").font(.system(size: 9.5, weight: .bold))
-            Text(verbatim: text.uppercased()).font(Theme.label(10.5))
+            if ok { Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)) }
+            Text(verbatim: text).font(Theme.text(13, medium: true))
         }
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .foregroundStyle(ok ? Theme.paper : Theme.muted(scheme))
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(ok ? Theme.approval : Theme.well(scheme)))
+        .foregroundStyle(ok ? Theme.text(scheme) : Theme.muted(scheme))
     }
 }
 
@@ -239,7 +227,7 @@ struct SignInStep: View {
             if let user = model.auth.user {
                 Card(highlighted: true) {
                     HStack(spacing: 10) {
-                        Image(systemName: "person.crop.circle.badge.checkmark").font(.system(size: 22)).foregroundStyle(Theme.approval)
+                        Image(systemName: "person.crop.circle.badge.checkmark").font(.system(size: 22)).foregroundStyle(Theme.state(scheme))
                         Text(verbatim: L("ob.welcome.signedIn", user.email)).font(Theme.text(14, medium: true))
                     }
                 }.frame(maxWidth: 460)
@@ -334,7 +322,7 @@ struct ProUpgradeStep: View {
                 .frame(maxWidth: 492)
             if model.isProEntitled {
                 Label { Text(verbatim: L("ob.pro.ready")).font(Theme.text(13, medium: true)) } icon: { Image(systemName: "checkmark.seal.fill") }
-                    .foregroundStyle(Theme.approval)
+                    .foregroundStyle(Theme.state(scheme))
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     Button(L("ob.pro.useLocal")) { model.switchToFreeLocalMode() }
@@ -367,7 +355,7 @@ struct PermissionsStep: View {
                     }
                     if model.permissions.allGranted {
                         Label { Text(verbatim: L("ob.perm.allSet")).font(Theme.text(13, medium: true)) } icon: { Image(systemName: "checkmark.seal.fill") }
-                            .foregroundStyle(Theme.approval).frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(Theme.state(scheme)).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -459,7 +447,7 @@ struct PermissionSteps: View {
         let current = !done && active == index
         return HStack(alignment: .top, spacing: 9) {
             ZStack {
-                Circle().fill(done ? Theme.approval : current ? Theme.structure(scheme) : Theme.rule(scheme)).frame(width: 22, height: 22)
+                Circle().fill(done ? Theme.state(scheme) : current ? Theme.structure(scheme) : Theme.rule(scheme)).frame(width: 22, height: 22)
                 if done {
                     Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(Theme.onStructure(scheme))
@@ -487,7 +475,7 @@ struct MicStep: View {
                 VStack(alignment: .leading, spacing: 14) {
                     LevelBars(level: model.micLevel).frame(height: 56)
                     HStack(spacing: 8) {
-                        Image(systemName: model.micHeard ? "checkmark.circle.fill" : "waveform").foregroundStyle(model.micHeard ? Theme.approval : Theme.muted(scheme))
+                        Image(systemName: model.micHeard ? "checkmark.circle.fill" : "waveform").foregroundStyle(model.micHeard ? Theme.state(scheme) : Theme.muted(scheme))
                         Text(verbatim: L(model.micHeard ? "ob.mic.heard" : "ob.mic.quiet")).font(Theme.text(13.5, medium: true))
                         Spacer()
                         if !model.micHeard { Button(L("ob.mic.soundSettings")) { NSWorkspace.shared.open(SettingsLink.soundInput) }.buttonStyle(.link).font(Theme.text(12.5)) }
@@ -586,7 +574,7 @@ struct LocalModelStep: View {
                     HStack(spacing: 10) {
                         Image(systemName: model.localModelReady ? "checkmark.circle.fill" : "arrow.down.circle")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(model.localModelReady ? Theme.approval : Theme.text(scheme))
+                            .foregroundStyle(model.localModelReady ? Theme.state(scheme) : Theme.text(scheme))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: L(model.localModelReady ? "ob.localModel.readyTitle" : "ob.localModel.cardTitle"))
                                 .font(Theme.display(16))
@@ -599,7 +587,7 @@ struct LocalModelStep: View {
                     if model.localModelDownloading {
                         VStack(alignment: .leading, spacing: 6) {
                             ProgressView(value: model.localModelProgress > 0 ? min(1, model.localModelProgress) : nil)
-                                .tint(Theme.approval)
+                                .tint(Theme.state(scheme))
                             Text(verbatim: progressLabel)
                                 .font(Theme.text(12.5, medium: true))
                                 .foregroundStyle(Theme.muted(scheme))
@@ -828,7 +816,7 @@ struct TryStep: View {
                         }
                         if model.localModelDownloading {
                             ProgressView(value: model.localModelProgress > 0 ? min(1, model.localModelProgress) : nil)
-                                .tint(Theme.approval)
+                                .tint(Theme.state(scheme))
                         }
                         if let error = model.localModelError {
                             Text(verbatim: error).font(Theme.text(12)).foregroundStyle(.red)
@@ -862,7 +850,7 @@ struct TryStep: View {
             .padding(.top, 14)
             if !model.tryText.isEmpty {
                 Label { Text(verbatim: L("ob.try.success")).font(Theme.text(13.5, medium: true)) } icon: { Image(systemName: "sparkles") }
-                    .foregroundStyle(Theme.approval).padding(.top, 12)
+                    .foregroundStyle(Theme.state(scheme)).padding(.top, 12)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(verbatim: L("ob.try.fallback")).font(Theme.text(12.5)).foregroundStyle(Theme.muted(scheme))
@@ -961,7 +949,7 @@ struct AnonymousStatsCard: View {
                     .font(Theme.text(11.5, medium: true)).foregroundStyle(Theme.text(scheme).opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: L("stats.localHonestNote"))
-                    .font(Theme.text(11.5)).foregroundStyle(Theme.approval)
+                    .font(Theme.text(11.5)).foregroundStyle(Theme.state(scheme))
                     .fixedSize(horizontal: false, vertical: true)
 
                 if !compact {
@@ -975,7 +963,7 @@ struct AnonymousStatsCard: View {
                         if resetConfirmed {
                             Text(verbatim: L("stats.resetIDDone"))
                                 .font(Theme.text(11.5, medium: true))
-                                .foregroundStyle(Theme.approval)
+                                .foregroundStyle(Theme.state(scheme))
                         }
                         Spacer(minLength: 0)
                         Link(L("stats.privacyLink"), destination: baseURL.appendingPathComponent("privacy"))
@@ -1018,7 +1006,7 @@ struct ProductUpdatesCard: View {
                     } icon: {
                         Image(systemName: "checkmark.circle.fill")
                     }
-                    .foregroundStyle(Theme.approval)
+                    .foregroundStyle(Theme.state(scheme))
                 } else {
                     HStack(spacing: 8) {
                         TextField(L("updates.emailPlaceholder"), text: $email)

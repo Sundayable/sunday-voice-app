@@ -18,11 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var consentTimer: Timer?
     private var retentionTimer: Timer?
     private var lastTurnLatencyMS: [String: Double] = [:]
+    private var recordedDictationTurnIDs: Set<String> = []
     private var bugWindow: NSWindow?
     let monitor = PermissionMonitor()
     let engine: DictationEngineProtocol
     let hud = HUD()
     lazy var meetings = MeetingCoordinator()
+    lazy var meetingCloudClient = MeetingCloudClient(auth: auth)
     lazy var watchRecordingCalendarSync = WatchRecordingCalendarSync(api: api, calendar: meetings.googleCalendar)
     private var meetingCaptureActive = false
     private var endingSession = false
@@ -93,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func applyBillingUpdate(_ billing: BillingSummary?) {
         billingEntitledOverride = billing?.entitled
         engine.updateLocalDictationEnabled(effectiveLocalDictation)
+        meetings.updateProEntitlement(isProEntitled)
         syncActiveShortcuts()
         if !isProEntitled { ensureLocalModelDownloadingIfNeeded() }
         buildMenu()
@@ -164,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         engine.onSubscriptionFallbackToLocal = { [weak self] in
             guard let self else { return }
             self.billingEntitledOverride = false
+            self.meetings.updateProEntitlement(false)
             self.syncActiveShortcuts()
             self.buildMenu()
             self.render(self.engine.state)
@@ -225,10 +229,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         hud.onDiscard = { [weak self] in self?.hud.show(.hidden) }
         engine.onDelivery = { [weak self] record in
             if let self, !record.isDiagnostic {
-                let latency = self.lastTurnLatencyMS.removeValue(forKey: record.id)
-                AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation, latencyMS: latency)
+                if self.recordedDictationTurnIDs.insert(record.id).inserted {
+                    if self.recordedDictationTurnIDs.count > 200 { self.recordedDictationTurnIDs.removeAll() }
+                    let latency = self.lastTurnLatencyMS.removeValue(forKey: record.id)
+                    AnonymousStats.shared.recordDictation(localMode: self.effectiveLocalDictation, latencyMS: latency)
+                }
                 if record.outcome == .failed {
-                    AnonymousStats.shared.recordError("paste_failed", localMode: self.effectiveLocalDictation)
+                    AnonymousStats.shared.recordError(record.failureReason ?? "paste_failed", localMode: self.effectiveLocalDictation)
                 }
             }
             self?.diagnostics.delivery(record)
@@ -293,7 +300,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             Task { @MainActor in guard let self, self.auth.user != nil else { return }; try? await self.auth.refreshConsent() }
         }
         installCopyLatestHotkey()
-        hud.onUndo = { [weak self] in self?.clipboardTidy.undo() }
+        hud.onUndo = { [weak self] in
+            self?.diagnostics.event(DiagnosticEvent("dictation_undo", outcome: "tidy_undo"))
+            self?.clipboardTidy.undo()
+        }
         applyTidyKeys(OnboardingModel.activeTidyShortcuts(from: Prefs.tidyShortcuts, proEntitled: isProEntitled))
         if auth.isSignedIn && auth.user?.guest == true {
             Task { [weak self] in
@@ -427,6 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func handleAuthChanged() {
         if auth.user == nil { billingEntitledOverride = nil }
+        meetings.updateProEntitlement(isProEntitled)
         buildMenu()
         syncActiveShortcuts()
         if PermissionMonitor.read(previous: nil).allGranted { startEngine() }
@@ -449,7 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             symbol = "record.circle.fill"
             title = L("meeting.recording")
         } else if let detail = meetings.transcriptionDetail {
-            let summary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: UILanguage.isKorean)
+            let summary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: UILanguage.isKorean, usesCloud: meetings.usesCloudTranscription)
             title = UILanguage.isKorean
                 ? "미팅 전사 중 · \(summary.etaLabel)"
                 : "Transcribing meeting · \(summary.etaLabel)"
@@ -482,6 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case .accessibilityMissing, .inputMonitoringMissing: return L("error.axPermission")
         case .network: return L("error.connectionLost")
         case .quotaExceeded: return L("error.quota")
+        case .server("rate_limited"): return L("error.rateLimited")
         case .server("audio_saved"): return L("dictation.audioSaved")
         case .server("audio_partial_saved"): return L("dictation.partialSaved")
         case .server("interrupted_saved"): return L("dictation.interruptedSaved")
@@ -496,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     static func action(_ e: EngineError) -> HUDAction {
         switch e {
-        case .server("audio_saved"), .server("audio_partial_saved"), .server("interrupted_saved"), .server("local_empty_saved"): return .retryTranscription
+        case .server("audio_saved"), .server("audio_partial_saved"), .server("interrupted_saved"), .server("local_empty_saved"), .server("rate_limited"): return .retryTranscription
         case .server("subscription_required_local_missing"): return .downloadLocalOrUpgrade
         case .server("subscription_required"), .server("STT_subscription_required"): return .openAccount
         case .server("local_model_missing"): return .openLocalModel
@@ -591,7 +603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             meetingItem.title = L("meeting.stop")
         } else if let detail = meetings.transcriptionDetail {
             let pct = Int((min(1, max(0, detail.fraction)) * 100).rounded())
-            let summary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: UILanguage.isKorean)
+            let summary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: UILanguage.isKorean, usesCloud: meetings.usesCloudTranscription)
             meetingItem.title = UILanguage.isKorean
                 ? "미팅 전사 중 · \(pct)% (\(summary.etaLabel))"
                 : "Transcribing meeting · \(pct)% (\(summary.etaLabel))"
@@ -878,6 +890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 guard let self else { return }
                 self.diagnostics.reset(); self.bugWindow?.close(); self.bugWindow = nil
                 self.billingEntitledOverride = nil
+                self.meetings.updateProEntitlement(false)
                 self.endingSession = false
                 self.buildMenu()
                 self.syncActiveShortcuts()
@@ -896,6 +909,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // MARK: local meetings (separate from the cloud dictation pipeline)
 
     private func configureMeetings() {
+        meetings.attachCloudClient(meetingCloudClient)
+        meetings.updateProEntitlement(isProEntitled)
         meetings.onShowSettings = { [weak self] in
             self?.settingsNavigation.pane = .meetings
             self?.openSettings()

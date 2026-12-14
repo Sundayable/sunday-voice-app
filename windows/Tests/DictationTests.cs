@@ -209,6 +209,70 @@ public sealed class DictationTests
         Assert.Null(chunker.Finish());
     }
 
+    [Fact]
+    public void EarlyLanguagePrefixSkipsLeadingSilenceAndFiresOnce()
+    {
+        var chunker = new LocalStreamingChunker();
+        chunker.Append(Quiet(1.0));
+        Assert.Null(chunker.TryTakeLanguagePrefix());
+
+        chunker.Append(Tone(1.0));
+        Assert.Null(chunker.TryTakeLanguagePrefix());
+
+        chunker.Append(Tone(0.6));
+        byte[]? prefix = chunker.TryTakeLanguagePrefix();
+        Assert.NotNull(prefix);
+        // Leading 1.0 s silence is trimmed; only active speech from the first loud frame onward is returned.
+        Assert.InRange(prefix.Length / 96_000.0, 1.55, 1.65);
+
+        // One-shot per recording session.
+        chunker.Append(Tone(2.0));
+        Assert.Null(chunker.TryTakeLanguagePrefix());
+    }
+
+    [Fact]
+    public async Task LocalStreamingSessionReusesEarlyDetectedLanguageAcrossChunksAndTail()
+    {
+        var stub = new StubLocalTranscriber(detect: (_, _) => Task.FromResult<string?>("ko"));
+        var session = new LocalStreamingSession(stub, "auto", CancellationToken.None);
+
+        // First 2 s of active speech triggers early background detection.
+        byte[] head = [.. Quiet(0.4), .. Tone(2.0)];
+        session.Append(head, head.Length);
+
+        // Continue speaking past 10 s pause so both a committed chunk and a final tail are transcribed.
+        byte[] mid = [.. Tone(9.0), .. Quiet(0.35)];
+        session.Append(mid, mid.Length);
+        byte[] tail = Tone(1.5);
+        session.Append(tail, tail.Length);
+
+        string? result = await session.FinishAsync(null);
+        Assert.False(session.Failed);
+        Assert.Equal("ok ok", result);
+        Assert.Equal(1, stub.DetectCalls);
+        Assert.Equal(["ko", "ko"], stub.TranscribeLanguages);
+    }
+
+    [Fact]
+    public async Task LocalStreamingSessionFallsBackToAutoWhenEarlyDetectionFailsOrTurnIsShort()
+    {
+        var failing = new StubLocalTranscriber(detect: (_, _) => throw new InvalidOperationException("transient"));
+        var session1 = new LocalStreamingSession(failing, "auto", CancellationToken.None);
+        byte[] twoSec = Tone(2.0);
+        session1.Append(twoSec, twoSec.Length);
+        Assert.Equal("ok", await session1.FinishAsync(null));
+        Assert.False(session1.Failed);
+        Assert.Equal(["auto"], failing.TranscribeLanguages);
+
+        var shortStub = new StubLocalTranscriber(detect: (_, _) => Task.FromResult<string?>("en"));
+        var session2 = new LocalStreamingSession(shortStub, "auto", CancellationToken.None);
+        byte[] oneSec = Tone(1.0);
+        session2.Append(oneSec, oneSec.Length);
+        Assert.Equal("ok", await session2.FinishAsync(null));
+        Assert.Equal(0, shortStub.DetectCalls);
+        Assert.Equal(["auto"], shortStub.TranscribeLanguages);
+    }
+
     [Theory]
     [InlineData(1.0, 50, "hud.processing")]
     [InlineData(2.4, -1, "hud.processing.elapsed")]
@@ -233,6 +297,12 @@ public sealed class DictationTests
         Assert.Equal(1, LocalSpeech.ParseDiscrete(dandesktop));
         Assert.Null(LocalSpeech.ParseDiscrete(["ggml_vulkan: 0 = Intel(R) Iris(R) Xe Graphics | uma: 1 | fp16: 1"]));
         Assert.Null(LocalSpeech.ParseDiscrete([]));
+
+        Assert.True(LocalSpeech.ShouldReloadForDiscreteGpu(found: 1, flashAttention: false));
+        Assert.True(LocalSpeech.ShouldReloadForDiscreteGpu(found: 1, flashAttention: true));
+        Assert.True(LocalSpeech.ShouldReloadForDiscreteGpu(found: 0, flashAttention: true));
+        Assert.False(LocalSpeech.ShouldReloadForDiscreteGpu(found: 0, flashAttention: false));
+        Assert.False(LocalSpeech.ShouldReloadForDiscreteGpu(found: null, flashAttention: true));
     }
 
     [Fact]
@@ -564,8 +634,7 @@ public sealed class DictationTests
     public async Task LiveCohereCrispAsrIntegrationWhenEnabled()
     {
         if (Environment.GetEnvironmentVariable("SV_LIVE_CRISPASR_TEST") != "1") return;
-        string modelsDir = Environment.GetEnvironmentVariable("SV_LIVE_MODELS_DIR")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "crispasr");
+        string modelsDir = Environment.GetEnvironmentVariable("SV_LIVE_MODELS_DIR") ?? @"C:\Users\Dan\.cache\crispasr";
         string fixturesDir = Environment.GetEnvironmentVariable("SV_LIVE_FIXTURES_DIR") ?? "";
         string reportPath = Environment.GetEnvironmentVariable("SV_LIVE_REPORT_PATH") ?? "";
         bool cpuOnly = Environment.GetEnvironmentVariable("SV_LIVE_CPU_ONLY") == "1";
@@ -700,5 +769,123 @@ public sealed class DictationTests
         public string BackendName => "cohere_v2";
         public string Transcribe(float[] pcm16k, string language) => transcribe(pcm16k, language);
         public void Dispose() { }
+    }
+
+    private sealed class StubLocalTranscriber(Func<byte[], CancellationToken, Task<string?>> detect) : ILocalTranscriber
+    {
+        public int DetectCalls { get; private set; }
+        public List<string> TranscribeLanguages { get; } = [];
+        public string EngineName => "Stub";
+        public bool IsReady => true;
+        public bool IsDownloading => false;
+        public bool Prewarmed => true;
+        public Task DownloadAsync(IProgress<int> progress, CancellationToken cancellation) => Task.CompletedTask;
+        public Task PrewarmAsync(string language, CancellationToken cancellation) => Task.CompletedTask;
+        public Task<string?> DetectLanguageAsync(byte[] audio, CancellationToken cancellation)
+        {
+            DetectCalls++;
+            return detect(audio, cancellation);
+        }
+        public Task<string> TranscribeAsync(byte[] audio, string language, IProgress<int>? progress, CancellationToken cancellation)
+        {
+            TranscribeLanguages.Add(language);
+            return Task.FromResult("ok");
+        }
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void UpdateCheckerDetectsOutdatedVersionsVerifiesShaAndAvoidsEmDashes()
+    {
+        const string apiJson = """
+        {
+          "windows": {
+            "stable": {
+              "version": "0.1.12",
+              "file": "SundayVoice-Windows-0.1.12-x64-Setup.exe",
+              "sha256": "6c8a29b12bbe71da07c848125d4508424959c906de3331c8f7b384f79b9fb51c",
+              "downloadUrl": "https://voice.sundayable.com/download/windows",
+              "installPageUrl": {
+                "en": "https://voice.sundayable.com/install#windows-beta",
+                "ko": "https://voice.sundayable.com/ko/install#windows-beta"
+              }
+            },
+            "beta": {
+              "version": "0.1.13",
+              "file": "SundayVoice-Windows-0.1.13-x64-Setup.exe",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "downloadUrl": "https://voice.sundayable.com/download/windows?channel=beta"
+            },
+            "minRecommendedVersion": "0.1.12"
+          }
+        }
+        """;
+
+        var oldStable = UpdateChecker.ParseVersionApiResponse(apiJson, "stable", korean: false, new Version(0, 1, 10));
+        Assert.NotNull(oldStable);
+        Assert.Equal("0.1.12", oldStable!.Version);
+        Assert.True(oldStable.IsRecommended);
+        Assert.Equal("https://voice.sundayable.com/download/windows", oldStable.DownloadUrl);
+        Assert.Equal("https://voice.sundayable.com/updates#windows-v0.1.12", oldStable.WhatsNewUrl);
+
+        Assert.Null(UpdateChecker.ParseVersionApiResponse(apiJson, "stable", korean: false, new Version(0, 1, 12)));
+
+        var betaUpdate = UpdateChecker.ParseVersionApiResponse(apiJson, "beta", korean: true, new Version(0, 1, 12));
+        Assert.NotNull(betaUpdate);
+        Assert.Equal("0.1.13", betaUpdate!.Version);
+        Assert.Equal("https://voice.sundayable.com/ko/updates#windows-v0.1.13", betaUpdate.WhatsNewUrl);
+
+        var legacy = UpdateChecker.ParseLegacyFeedResponse(
+            """{"version":"0.1.12","sha256":"6c8a29b12bbe71da07c848125d4508424959c906de3331c8f7b384f79b9fb51c"}""",
+            "stable",
+            korean: true,
+            new Version(0, 1, 10));
+        Assert.NotNull(legacy);
+        Assert.Equal("0.1.12", legacy!.Version);
+
+        var now = new DateTimeOffset(2026, 12, 14, 17, 0, 0, TimeSpan.Zero);
+        Assert.True(UpdateChecker.ShouldShowBalloon("0.1.12", null, null, now));
+        Assert.False(UpdateChecker.ShouldShowBalloon("0.1.12", "0.1.12", now.AddHours(-2), now));
+        Assert.True(UpdateChecker.ShouldShowBalloon("0.1.12", "0.1.12", now.AddHours(-25), now));
+        Assert.True(UpdateChecker.ShouldShowBalloon("0.1.13", "0.1.12", now.AddHours(-1), now));
+        Assert.Equal("Sunday Voice/0.1.12 (Windows)", UpdateChecker.BuildUserAgent("0.1.12"));
+
+        string tempFile = Path.Combine(Path.GetTempPath(), $"sv-sha-{Guid.NewGuid():N}.bin");
+        try
+        {
+            byte[] payload = Encoding.UTF8.GetBytes("sunday-voice-installer-test");
+            File.WriteAllBytes(tempFile, payload);
+            string expectedHex = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+            Assert.True(UpdateChecker.VerifySha256(tempFile, expectedHex));
+            Assert.False(UpdateChecker.VerifySha256(tempFile, new string('0', 64)));
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+
+        string[] newKeys =
+        [
+            "update.banner.title",
+            "update.banner.body",
+            "update.banner.action",
+            "update.banner.badge",
+            "update.banner.downloading",
+            "update.balloon.title",
+            "update.balloon.body",
+            "menu.updateAvailable",
+            "hud.button.whatsNew",
+        ];
+        foreach (string lang in new[] { "en", "ko" })
+        {
+            Strings.SetLanguage(lang);
+            foreach (string k in newKeys)
+            {
+                string val = Strings.Get(k);
+                Assert.False(string.IsNullOrWhiteSpace(val), $"Missing string {k} ({lang})");
+                Assert.NotEqual(k, val);
+                Assert.DoesNotContain("\u2014", val);
+            }
+        }
     }
 }
