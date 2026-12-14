@@ -582,13 +582,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Audio saved on this Mac"
+            "value": "Couldn't transcribe — tap Retry"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "오디오는 Mac에 저장됐어요"
+            "value": "받아쓰기에 실패했어요 · 다시 시도하세요"
           }
         }
       }
@@ -1150,6 +1150,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "이번 달 600분을 다 쓰셨어요. 다음 달 1일에 다시 열려요."
+          }
+        }
+      }
+    },
+    "error.rateLimited": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too busy right now — try again shortly"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "요청이 몰려 잠시 실패했어요 · 잠시 후 다시 시도하세요"
           }
         }
       }
@@ -5158,13 +5175,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Meeting recording — local only"
+            "value": "Meeting recording"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "미팅 녹음 중 — 로컬 전사"
+            "value": "미팅 녹음 중"
           }
         }
       }
@@ -5311,7 +5328,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Transcript ready on this Mac."
+            "value": "Transcript saved on this Mac."
           }
         },
         "ko": {

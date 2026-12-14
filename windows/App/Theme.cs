@@ -5,24 +5,29 @@ using Microsoft.Win32;
 
 namespace SundayVoice;
 
-/// Sundayable Brand 2.0 palette and type, matching the Mac app's Theme.swift.
-/// Light = Paper ground, Card panels, Ink type. Dark = Night ground, Ink panels, Paper type.
+/// Sundayable "Sun" v2.2 palette and type (sundayable-os brand/sundayable/DESIGN.md), matching the Mac app's Theme.swift.
+/// Light = Paper ground, Card panels, Ink type. Dark = Night ground, Night-panel cards, Paper type, Sky metadata.
+/// State reads in Ink/Paper and plain text; the former green "approval" now maps to Structure.
 internal static class Theme
 {
-    internal static readonly Color PaperColor = Hex(0xF5F3EE), CardColor = Hex(0xFCFBF8), InkColor = Hex(0x1B2233),
-        NightColor = Hex(0x0A0F1E), SlateColor = Hex(0x6A7389), DustColor = Hex(0xCCBFBC), LineColor = Hex(0xDDD9D0),
-        SurfaceColor = Hex(0xECE9E2), Approval = Hex(0x3E7C4F), TextMutedColor = Hex(0x4F5768), Warning = Hex(0xB86E1E);
+    internal static readonly Color PaperColor = Hex(0xFEF9F3), CardColor = Hex(0xFFFEFD), InkColor = Hex(0x1B2233),
+        NightColor = Hex(0x001938), NightPanelColor = Hex(0x0B2447), NightWellColor = Hex(0x122D54), SkyColor = Hex(0x9ABFFE),
+        LineColor = Hex(0xE6D7C0), SurfaceColor = Hex(0xF9EDDA), BandColor = Hex(0xFBF2E4), TextMutedColor = Hex(0x5A5F6B),
+        Warning = Hex(0xC74002);
+    // Legacy names kept for existing controls; mapped onto v2.2.
+    internal static readonly Color SlateColor = TextMutedColor, DustColor = SkyColor;
 
     internal static bool Dark { get; private set; } = ReadDark();
+    internal static Color Approval => Structure;
     internal static Color Ground => Dark ? NightColor : PaperColor;
-    internal static Color Panel => Dark ? InkColor : CardColor;
+    internal static Color Panel => Dark ? NightPanelColor : CardColor;
     internal static Color Text => Dark ? PaperColor : InkColor;
-    internal static Color Muted => Dark ? DustColor : TextMutedColor;
-    internal static Color Rule => Dark ? Blend(PaperColor, NightColor, 0.18) : LineColor;
-    internal static Color Well => Dark ? Blend(NightColor, InkColor, 0.6) : PaperColor;
+    internal static Color Muted => Dark ? SkyColor : TextMutedColor;
+    internal static Color Rule => Dark ? Blend(PaperColor, NightColor, 0.16) : Blend(InkColor, PaperColor, 0.14);
+    internal static Color Well => Dark ? NightWellColor : BandColor;
     internal static Color Structure => Dark ? PaperColor : InkColor;
     internal static Color OnStructure => Dark ? NightColor : PaperColor;
-    internal static Color Rail => Dark ? Blend(InkColor, NightColor, 0.55) : Blend(SurfaceColor, PaperColor, 0.6);
+    internal static Color Rail => Dark ? NightPanelColor : BandColor;
 
     private static readonly PrivateFontCollection Collection = new();
     private static readonly Dictionary<string, Font> Cache = [];
@@ -35,7 +40,7 @@ internal static class Theme
         catch (Exception error) when (error is System.Security.SecurityException or IOException) { return false; }
     }
 
-    /// Fonts ship with the app (SIL OFL) and are registered for this process only.
+    /// Fonts ship with the app (SIL OFL; Satoshi under ITF FFL, excluded from the open-core export) and are registered for this process only.
     internal static void RegisterFonts()
     {
         string folder = Path.Combine(AppContext.BaseDirectory, "Fonts");
@@ -55,7 +60,7 @@ internal static class Theme
     private static string Family(string brand) => Strings.Korean ? "Malgun Gothic" : brand;
 
     internal static Font Display(float size, bool semibold = false) =>
-        Get(semibold ? "Gabarito SemiBold" : "Gabarito", size, Strings.Korean || !semibold ? FontStyle.Bold : FontStyle.Regular);
+        Get(semibold ? "Satoshi Medium" : "Satoshi", size, Strings.Korean || !semibold ? FontStyle.Bold : FontStyle.Regular);
     internal static Font Body(float size = 10.5f, bool medium = false) => Get(medium ? "Figtree Medium" : "Figtree", size,
         medium && Strings.Korean ? FontStyle.Bold : FontStyle.Regular);
     internal static Font Label(float size = 8f) => Get("IBM Plex Mono Medium", size, FontStyle.Regular, mono: true);

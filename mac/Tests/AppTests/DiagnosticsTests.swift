@@ -1,4 +1,5 @@
 import XCTest
+import DictationEngine
 @testable import Sunday_Voice
 
 @MainActor
@@ -23,9 +24,18 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(AnonymousStats.coarseErrorCode("http 402 payment_required"), "http_402")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("403 forbidden"), "http_403")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("502 bad gateway"), "http_5xx")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("rate_limited"), "rate_limited")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("STT_rate_limited"), "rate_limited")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("429"), "rate_limited")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("STT_stt_disconnected"), "stt_error")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("STT_stt_incomplete"), "stt_error")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("transcription_failed"), "stt_error")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("model_download_failed"), "model_download_failed")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("microphone denied"), "mic_denied")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("accessibility missing"), "ax_missing")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("ax_missing"), "ax_missing")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("secure_field"), "secure_field")
+        XCTAssertEqual(AnonymousStats.coarseErrorCode("paste_failed"), "paste_failed")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("crash"), "crash")
         XCTAssertEqual(AnonymousStats.coarseErrorCode("hang"), "hang")
         XCTAssertEqual(AnonymousStats.latencyBucket(ms: 250), "lt_500ms")
@@ -113,5 +123,71 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(Prefs.updateChannel, "stable")
         Prefs.updateChannel = "beta"
         XCTAssertEqual(Prefs.updateChannel, "beta")
+    }
+
+    func testLiveTelemetryGuardBlocksXCTestPreviewsAndDevBundles() {
+        XCTAssertTrue(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice"))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(
+            environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"],
+            bundleID: "ca.sundayable.sunday-voice"
+        ))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(
+            environment: ["XCODE_RUNNING_FOR_PREVIEWS": "1"],
+            bundleID: "ca.sundayable.sunday-voice"
+        ))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice.dev"))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice.testrun"))
+        XCTAssertFalse(AnonymousStats.isLiveTelemetryAllowed(environment: [:], bundleID: "ca.sundayable.sunday-voice-qa2"))
+        XCTAssertFalse(AnonymousStats.shared.isEnabled(), "Shared AnonymousStats must stay disabled under XCTest")
+    }
+
+    func testMetricKitCrashDedupSkipsWindowAlreadyReportedByIPS() {
+        let windowStart = Date(timeIntervalSince1970: 1_800_000_000)
+        let windowEnd = Date(timeIntervalSince1970: 1_800_086_400)
+
+        // No prior .ips report -> must report
+        XCTAssertTrue(AnonymousHealthMonitor.shouldReportMetricKitCrash(
+            payloadStart: windowStart, payloadEnd: windowEnd, lastIPSReportedAt: nil
+        ))
+        // .ips already reported inside this 24h window -> suppress duplicate
+        XCTAssertFalse(AnonymousHealthMonitor.shouldReportMetricKitCrash(
+            payloadStart: windowStart, payloadEnd: windowEnd, lastIPSReportedAt: 1_800_040_000
+        ))
+        // .ips reported for an older window -> must report new MetricKit window
+        XCTAssertTrue(AnonymousHealthMonitor.shouldReportMetricKitCrash(
+            payloadStart: windowStart, payloadEnd: windowEnd, lastIPSReportedAt: 1_799_900_000
+        ))
+    }
+
+    func testFrictionEventsRespectLocalModePrivacyAndForwardStructuredMetadata() {
+        let frictionNames = [
+            "dictation_retry",
+            "dictation_correction",
+            "dictation_undo",
+            "dictation_redictation",
+            "dictation_empty",
+        ]
+        for name in frictionNames {
+            XCTAssertFalse(Diagnostics.uploadsEvent(name, localDictation: true), "\(name) must stay on-device in offline Local Mode")
+            XCTAssertTrue(Diagnostics.uploadsEvent(name, localDictation: false), "\(name) must upload in signed-in Pro cloud mode")
+        }
+
+        let evt = DiagnosticEvent(
+            "dictation_retry",
+            turnID: "00000000-0000-4000-8000-000000000001",
+            durationMS: 1200,
+            errorCode: "STT_rate_limited",
+            outcome: "manual",
+            mode: "bilingual",
+            appBundleID: "com.tinyspeck.slackmacgap"
+        )
+        let meta = Diagnostics.metadataPayload(for: evt, base: ["app_version": "0.3.39"])
+        XCTAssertEqual(meta["app_version"] as? String, "0.3.39")
+        XCTAssertEqual(meta["duration_ms"] as? Double, 1200)
+        XCTAssertEqual(meta["error_code"] as? String, "STT_rate_limited")
+        XCTAssertEqual(meta["outcome"] as? String, "manual")
+        XCTAssertEqual(meta["mode"] as? String, "bilingual")
+        XCTAssertEqual(meta["app_bundle_id"] as? String, "com.tinyspeck.slackmacgap")
+        XCTAssertNil(meta["text"])
     }
 }

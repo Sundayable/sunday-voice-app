@@ -21,13 +21,31 @@ protocol MeetingServiceProviding: AnyObject {
     var speakerModelReady: Bool { get }
     var lastTranscriptURL: URL? { get }
     var keepsAudio: Bool { get set }
+    var enginePreference: MeetingEnginePreference { get set }
+    var cohereNanoReady: Bool { get }
+    var cohere2BReady: Bool { get }
+    var isAppleSilicon: Bool { get }
     var transcriptDirectory: URL { get }
     var meetingChanges: AnyPublisher<Void, Never> { get }
     func prepareModel() async throws
+    func prepareCohereModel(variant: CohereModelVariant) async throws
     func start() async throws
     func stop() async
     func resumePendingTranscriptions()
     func cancelTranscription()
+}
+
+extension MeetingServiceProviding {
+    var enginePreference: MeetingEnginePreference {
+        get { .whisperKit }
+        set {}
+    }
+    var cohereNanoReady: Bool { false }
+    var cohere2BReady: Bool { false }
+    var isAppleSilicon: Bool { CohereMLXRuntime.isCurrentArchitectureSupported }
+    func prepareCohereModel(variant: CohereModelVariant) async throws {
+        try await prepareModel()
+    }
 }
 
 extension LocalMeetingService: MeetingServiceProviding {
@@ -45,11 +63,14 @@ enum MeetingPanelKind: Equatable {
 @MainActor
 final class MeetingCoordinator: ObservableObject {
     @Published private(set) var phase: MeetingPhase = .idle
-    @Published private(set) var statusMessage = "Meeting recordings stay on this Mac."
+    @Published private(set) var statusMessage = "Meeting recordings are saved on this Mac."
     @Published private(set) var segments: [MeetingSegment] = []
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var modelReady = false
     @Published private(set) var speakerModelReady = false
+    @Published private(set) var cohereNanoReady = false
+    @Published private(set) var cohere2BReady = false
+    @Published private(set) var activeCohereDownload: CohereModelVariant?
     @Published private(set) var transcription: MeetingTranscriptionState = .idle
     @Published private(set) var lastSavedURL: URL?
     @Published private(set) var setupProgress: Double = 0
@@ -94,6 +115,26 @@ final class MeetingCoordinator: ObservableObject {
             service.keepsAudio = keepAudioEnabled
         }
     }
+    /// Opt-in Apple Silicon meeting engine choice (WhisperKit stays default and Intel fallback).
+    @Published var enginePreference: MeetingEnginePreference {
+        didSet {
+            let effective: MeetingEnginePreference = service.isAppleSilicon ? enginePreference : .whisperKit
+            defaults.set(effective.rawValue, forKey: Self.enginePreferenceKey)
+            service.enginePreference = effective
+            synchronize()
+        }
+    }
+    /// Privacy toggle for Pro users: off by default so Pro meetings transcribe quickly in Pro Cloud
+    /// with automatic on-device fallback; turn on to keep all meeting transcription on this Mac.
+    @Published var transcribeOnMacOnly: Bool {
+        didSet {
+            defaults.set(transcribeOnMacOnly, forKey: Self.transcribeOnMacOnlyPreferenceKey)
+            syncCloudMode()
+        }
+    }
+    @Published private(set) var isProEntitled = false
+    var usesCloudTranscription: Bool { isProEntitled && !transcribeOnMacOnly }
+    var isAppleSilicon: Bool { service.isAppleSilicon }
     /// Set while the "Meeting ended" countdown runs; nil otherwise.
     @Published private(set) var autoStopDeadline: Date?
     @Published private(set) var autoStopped = false
@@ -102,6 +143,8 @@ final class MeetingCoordinator: ObservableObject {
     static let autoStartPreferenceKey = "meetingAutoStartEnabled"
     static let autoStopPreferenceKey = "meetingAutoStopEnabled"
     static let keepAudioPreferenceKey = "meetingKeepAudioEnabled"
+    static let enginePreferenceKey = "meetingEnginePreference"
+    static let transcribeOnMacOnlyPreferenceKey = "meetingTranscribeOnMacOnly"
     /// Seconds the "Meeting ended" card waits before stopping, so the user can keep recording.
     var autoStopCountdown: TimeInterval = 10
     /// Seconds a saved auto-stop result stays on screen.
@@ -123,8 +166,11 @@ final class MeetingCoordinator: ObservableObject {
     var onTranscriptReady: (URL) -> Void = { _ in }
     var openTranscript: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var isBusy: Bool { operationInProgress || phase == .preparing || phase == .recording || phase == .recovering || phase == .finalizing }
-    /// A download would add something: the speech model or voice separation is missing.
-    var needsModelSetup: Bool { !modelReady || !speakerModelReady }
+    /// Local speech or voice-separation model is not yet downloaded on this Mac.
+    var needsLocalModelSetup: Bool { !modelReady || !speakerModelReady }
+    /// True when transcription requires downloading local models before transcripts can run.
+    /// Pro users with cloud transcription enabled do not need a local model download first.
+    var needsModelSetup: Bool { usesCloudTranscription ? false : needsLocalModelSetup }
     var transcriptionProgress: Double? { if case .running(let progress, _, _) = transcription { return progress }; return nil }
     var transcriptionDetail: MeetingTranscriptionProgress? {
         guard case .running(let progress, _, let detail) = transcription else { return nil }
@@ -139,7 +185,7 @@ final class MeetingCoordinator: ObservableObject {
     }
 
     /// Formats live determinate audio progress and smoothed ETA for both Korean and English UI.
-    static func transcriptionStatusSummary(_ detail: MeetingTranscriptionProgress, isKorean: Bool) -> TranscriptionStatusSummary {
+    static func transcriptionStatusSummary(_ detail: MeetingTranscriptionProgress, isKorean: Bool, usesCloud: Bool = false) -> TranscriptionStatusSummary {
         let percent = Int((min(1, max(0, detail.fraction)) * 100).rounded())
         let progressLabel: String
         if detail.totalAudioSeconds >= 1 {
@@ -154,7 +200,11 @@ final class MeetingCoordinator: ObservableObject {
 
         let etaLabel: String
         if detail.fraction < 0.015 {
-            etaLabel = isKorean ? "음성 모델을 불러오는 중이에요…" : "Loading speech models…"
+            if usesCloud {
+                etaLabel = isKorean ? "미팅 오디오를 업로드하고 있어요…" : "Uploading meeting audio…"
+            } else {
+                etaLabel = isKorean ? "음성 모델을 불러오는 중이에요…" : "Loading speech models…"
+            }
         } else if detail.isAlmostDone {
             etaLabel = isKorean ? "거의 다 됐어요" : "Almost done"
         } else if let remaining = detail.estimatedRemainingSeconds {
@@ -175,6 +225,7 @@ final class MeetingCoordinator: ObservableObject {
 
     private let log = Logger(subsystem: "ca.sundayable.sunday-voice", category: "meetings")
     private var service: any MeetingServiceProviding
+    private var cloudClient: MeetingCloudClient?
     private let detector: any MeetingDetecting
     private let calendar: any MeetingCalendarProviding
     let googleCalendar: GoogleMeetingCalendar
@@ -217,7 +268,11 @@ final class MeetingCoordinator: ObservableObject {
         autoStartEnabled = defaults.object(forKey: Self.autoStartPreferenceKey) as? Bool ?? false
         autoStopEnabled = defaults.object(forKey: Self.autoStopPreferenceKey) as? Bool ?? true
         keepAudioEnabled = defaults.object(forKey: Self.keepAudioPreferenceKey) as? Bool ?? false
+        let storedEngine = defaults.string(forKey: Self.enginePreferenceKey).flatMap(MeetingEnginePreference.init(rawValue:)) ?? .whisperKit
+        enginePreference = service.isAppleSilicon ? storedEngine : .whisperKit
+        transcribeOnMacOnly = defaults.object(forKey: Self.transcribeOnMacOnlyPreferenceKey) as? Bool ?? false
         self.service.keepsAudio = keepAudioEnabled
+        self.service.enginePreference = enginePreference
         if let local = service as? LocalMeetingService {
             local.onRecordingSaved = { [weak self] in
                 guard let self, !self.shuttingDown else { return }
@@ -243,6 +298,33 @@ final class MeetingCoordinator: ObservableObject {
         self.googleCalendar.onEvents = { [weak self] events in
             self?.googleCalendarEvents = events; self?.combineCalendarEvents()
         }
+    }
+
+    /// Connects the Pro cloud meeting client so Pro accounts transcribe via ElevenLabs Scribe v2
+    /// unless "Transcribe on this Mac only" is enabled.
+    func attachCloudClient(_ client: MeetingCloudClient) {
+        self.cloudClient = client
+        if let local = service as? LocalMeetingService {
+            local.setCloudTranscriber(client)
+        }
+        syncCloudMode()
+    }
+
+    func updateProEntitlement(_ entitled: Bool) {
+        guard isProEntitled != entitled else {
+            syncCloudMode()
+            return
+        }
+        isProEntitled = entitled
+        syncCloudMode()
+    }
+
+    private func syncCloudMode() {
+        cloudClient?.updateMode(isProEntitled: isProEntitled, transcribeOnMacOnly: transcribeOnMacOnly)
+        if let local = service as? LocalMeetingService {
+            local.refreshCloudMode()
+        }
+        synchronize()
     }
 
     /// Read-only checks. This does not request permission or start an audio stream.
@@ -479,6 +561,31 @@ final class MeetingCoordinator: ObservableObject {
         }
     }
 
+    /// Explicit user-triggered download for Cohere Transcribe 2 (Nano 8-bit or 2B 8-bit) with checksum verification.
+    func prepareCohereModel(variant: CohereModelVariant, presentPanel: Bool = false) async {
+        guard !shuttingDown, !isBusy else { return }
+        operationInProgress = true
+        activeCohereDownload = variant
+        phase = .preparing
+        statusMessage = L("meeting.model.downloading")
+        if presentPanel { present(.setup) }
+        defer {
+            operationInProgress = false
+            activeCohereDownload = nil
+        }
+        do {
+            try await service.prepareCohereModel(variant: variant)
+            synchronize()
+            if case .idle = transcription {
+                statusMessage = L("meeting.model.ready")
+            }
+        } catch {
+            synchronize()
+            phase = .failed
+            statusMessage = Self.readableError(error)
+        }
+    }
+
     /// Preparing a model does not itself start recording. Saved recordings are transcribed once it is ready.
     func prepareModel(presentPanel: Bool = true) async {
         guard !shuttingDown, !isBusy else { return }
@@ -590,6 +697,8 @@ final class MeetingCoordinator: ObservableObject {
         elapsedSeconds = service.elapsedSeconds
         modelReady = service.modelReady
         speakerModelReady = service.speakerModelReady
+        cohereNanoReady = service.cohereNanoReady
+        cohere2BReady = service.cohere2BReady
         transcription = service.transcription
         lastSavedURL = service.lastSavedURL
         // Calendar details are attached once a transcript is final, including ones finished in the background.

@@ -283,10 +283,27 @@ final class UpdateReminderTests: XCTestCase {
         XCTAssertNil(UpdateReminder.detectJustUpdated(currentVersion: "0.3.35", currentBuild: "80", onboardingCompleted: true, defaults: defaults))
     }
 
-    func testWhatsNewURLTargetsReleaseTag() {
+    func testWhatsNewURLTargetsPublicUpdatesPage() {
+        let home = URL(string: "https://voice.sundayable.com")!
         XCTAssertEqual(
-            UpdateReminder.whatsNewURL(version: "0.3.35").absoluteString,
-            "https://github.com/Sundayable/sunday-voice-app/releases/tag/v0.3.35"
+            UpdateReminder.whatsNewURL(version: "0.3.49", languageCode: "en", webHome: home).absoluteString,
+            "https://voice.sundayable.com/updates#v0.3.49"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "0.3.49", languageCode: "ko", webHome: home).absoluteString,
+            "https://voice.sundayable.com/ko/updates#v0.3.49"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "v0.3.50", languageCode: "en", webHome: home).absoluteString,
+            "https://voice.sundayable.com/updates#v0.3.50"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "   ", languageCode: "en", webHome: home).absoluteString,
+            "https://voice.sundayable.com/updates"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "", languageCode: "ko", webHome: home).absoluteString,
+            "https://voice.sundayable.com/ko/updates"
         )
     }
 

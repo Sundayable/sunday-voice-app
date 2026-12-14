@@ -145,12 +145,30 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         return currentVersion != prevVersion ? currentVersion : nil
     }
 
-    static func whatsNewURL(version: String) -> URL {
-        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty, let url = URL(string: "https://github.com/Sundayable/sunday-voice-app/releases/tag/v\(trimmed)") {
+    static let defaultWebHome = URL(string: "https://voice.sundayable.com")!
+
+    static func whatsNewURL(
+        version: String,
+        languageCode: String = UILanguage.code,
+        webHome: URL? = AppIdentity.apiBaseURL
+    ) -> URL {
+        let base = webHome ?? defaultWebHome
+        let path = languageCode.lowercased().hasPrefix("ko") ? "/ko/updates" : "/updates"
+        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        components?.path = path
+        components?.query = nil
+        let raw = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = raw.hasPrefix("v") || raw.hasPrefix("V") ? String(raw.dropFirst()) : raw
+        let allowed = CharacterSet(charactersIn: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-")
+        if !stripped.isEmpty, stripped.unicodeScalars.allSatisfy({ allowed.contains($0) }) {
+            components?.fragment = "v\(stripped)"
+        } else {
+            components?.fragment = nil
+        }
+        if let url = components?.url {
             return url
         }
-        return URL(string: "https://github.com/Sundayable/sunday-voice-app/releases")!
+        return URL(string: path == "/ko/updates" ? "https://voice.sundayable.com/ko/updates" : "https://voice.sundayable.com/updates")!
     }
 
     // MARK: SPUUpdaterDelegate
