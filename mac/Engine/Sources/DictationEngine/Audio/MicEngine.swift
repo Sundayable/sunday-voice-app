@@ -1,4 +1,5 @@
 import AVFoundation
+import DictationAudioBridge
 import os
 
 /// One long-lived microphone engine. It starts on the trigger press (before dictation is
@@ -99,46 +100,136 @@ final class MicEngine {
         idleTimer = timer; timer.resume()
     }
 
-    private func startIfNeeded(requestedAt: Double) {
+    private func startIfNeeded(requestedAt: Double, allowDeviceSettleRetry: Bool = false) {
         lock.lock(); let alreadyRunning = running; lock.unlock()
         if alreadyRunning { return }
         let begin = uptime()
         let reusedPrepared = engine != nil && prepared
-        guard let audio = build() else { fail("no_microphone_input"); return }
+        guard let audio = build() else {
+            if allowDeviceSettleRetry {
+                control.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    let shouldRetry = !self.running && (self.sink != nil || self.idleDeadline > uptime())
+                    self.lock.unlock()
+                    if shouldRetry {
+                        self.startIfNeeded(requestedAt: uptime(), allowDeviceSettleRetry: false)
+                    }
+                }
+                return
+            }
+            fail("no_microphone_input")
+            return
+        }
         lock.lock(); startRequestedAt = requestedAt; firstFramesAt = nil; lock.unlock()
         do {
-            try audio.start()
+            try Self.startEngineSafely(audio)
             lock.lock(); running = true; lastStartMs = (uptime() - begin) * 1000; lock.unlock()
         } catch {
             guard reusedPrepared else { fail("microphone_start_failed"); return }
-            wiredFormat = nil; prepared = false
-            guard let rebuilt = build() else { fail("no_microphone_input"); return }
+            teardownEngine()
+            guard let rebuilt = build(allowRebuild: false) else { fail("no_microphone_input"); return }
             do {
-                try rebuilt.start()
+                try Self.startEngineSafely(rebuilt)
                 lock.lock(); running = true; lastStartMs = (uptime() - begin) * 1000; lock.unlock()
             } catch { fail("microphone_start_failed") }
         }
     }
 
+    /// Reconciles the live hardware input format with the input node's output bus format.
+    /// After a CoreAudio / Bluetooth device switch, `outputFormat(forBus: 0)` can briefly hold
+    /// a stale sample rate or channel count that causes `AVAudioEngine.connect` to throw an
+    /// Objective-C `NSException` inside `AVAudioIONodeImpl::SetOutputFormat`.
+    static func connectionFormat(hardware: AVAudioFormat, output: AVAudioFormat) -> AVAudioFormat? {
+        guard hardware.sampleRate > 0, hardware.sampleRate.isFinite, hardware.channelCount > 0 else {
+            return nil
+        }
+        if output.sampleRate == hardware.sampleRate,
+           output.channelCount == hardware.channelCount,
+           output.commonFormat == .pcmFormatFloat32,
+           !output.isInterleaved {
+            return output
+        }
+        if hardware.channelCount <= 2 {
+            return AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: hardware.channelCount)
+        }
+        if let layout = hardware.channelLayout {
+            return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: hardware.sampleRate, interleaved: false, channelLayout: layout)
+        }
+        if hardware.commonFormat == .pcmFormatFloat32 && !hardware.isInterleaved {
+            return hardware
+        }
+        return AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: 2)
+    }
+
+    /// Executes an AVAudioEngine graph operation, converting any Objective-C NSException into a Swift Error.
+    static func connectGraphSafely(_ operation: () -> Void) throws {
+        var caught: NSError?
+        guard SVAudioTryCatch(operation, &caught) else {
+            throw caught ?? NSError(
+                domain: "DictationAudioException",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "AVAudioEngine raised an Objective-C exception"]
+            )
+        }
+    }
+
+    /// Starts an AVAudioEngine while catching both Swift errors and Objective-C NSExceptions.
+    static func startEngineSafely(_ engine: AVAudioEngine) throws {
+        var swiftError: Error?
+        try connectGraphSafely {
+            do { try engine.start() }
+            catch { swiftError = error }
+        }
+        if let swiftError { throw swiftError }
+    }
+
     /// Create (or re-wire after a device change) input → sink, then prepare. Control queue only.
-    @discardableResult private func build() -> AVAudioEngine? {
+    @discardableResult private func build(allowRebuild: Bool = true) -> AVAudioEngine? {
+        let reused = engine != nil
         let audio = engine ?? AVAudioEngine()
         let input = audio.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { return nil }
-        if engine != nil, sinkNode != nil, wiredFormat == format, prepared {
+        guard let format = Self.connectionFormat(
+            hardware: input.inputFormat(forBus: 0),
+            output: input.outputFormat(forBus: 0)
+        ) else {
+            if reused && allowRebuild {
+                teardownEngine()
+                return build(allowRebuild: false)
+            }
+            return nil
+        }
+        if reused, sinkNode != nil, wiredFormat == format, prepared {
             rtLock.withLockUnchecked {
                 rtRate = format.sampleRate; rtChannels = Int(format.channelCount); rtStart = 0; rtCount = 0; rtGeneration += 1; rtCallbacks = 0
             }
             return audio
         }
-        if sinkNode == nil {
-            let node = AVAudioSinkNode { [unowned self] _, frames, list in self.capture(frames, list) }
-            audio.attach(node); sinkNode = node
-        }
-        if wiredFormat != format {
-            audio.disconnectNodeInput(sinkNode!)
-            audio.connect(input, to: sinkNode!, format: format); wiredFormat = format
+        do {
+            try Self.connectGraphSafely {
+                if self.sinkNode == nil {
+                    let node = AVAudioSinkNode { [unowned self] _, frames, list in self.capture(frames, list) }
+                    audio.attach(node); self.sinkNode = node
+                }
+                if self.wiredFormat != format, let node = self.sinkNode {
+                    audio.disconnectNodeInput(node)
+                    audio.connect(input, to: node, format: format)
+                    self.wiredFormat = format
+                }
+                audio.prepare()
+            }
+        } catch {
+            let exceptionName = (error as NSError).userInfo["exceptionName"] as? String ?? "NSException"
+            Log.engine.error("mic_graph_exception reused=\(reused, privacy: .public) allow_rebuild=\(allowRebuild, privacy: .public) exception=\(exceptionName, privacy: .public)")
+            if !reused {
+                audio.stop()
+                audio.reset()
+            }
+            teardownEngine()
+            if allowRebuild {
+                return build(allowRebuild: false)
+            }
+            return nil
         }
         rtLock.withLockUnchecked {
             rtRate = format.sampleRate; rtChannels = Int(format.channelCount); rtStart = 0; rtCount = 0; rtGeneration += 1; rtCallbacks = 0
@@ -149,16 +240,32 @@ final class MicEngine {
                 self?.control.async { self?.restartAfterDeviceChange() }
             }
         }
-        audio.prepare()
         prepared = true
         return audio
     }
 
+    private func teardownEngine() {
+        if let obs = configObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configObserver = nil
+        }
+        if let audio = engine {
+            audio.stop()
+            audio.reset()
+        }
+        engine = nil
+        sinkNode = nil
+        wiredFormat = nil
+        prepared = false
+        lock.lock(); running = false; lock.unlock()
+    }
+
     private func restartAfterDeviceChange() {
-        wiredFormat = nil; prepared = false
-        lock.lock(); let wanted = running; lock.unlock()
-        engine?.stop(); lock.lock(); running = false; lock.unlock()
-        if wanted || idleDeadline > uptime() { startIfNeeded(requestedAt: uptime()) }
+        lock.lock(); let wanted = running || sink != nil; lock.unlock()
+        teardownEngine()
+        if wanted || idleDeadline > uptime() {
+            startIfNeeded(requestedAt: uptime(), allowDeviceSettleRetry: true)
+        }
     }
 
     private func stopEngine() {

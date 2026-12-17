@@ -165,6 +165,24 @@ enum Gallery {
         print("TESTER_GUIDE_OK 5")
     }
 
+    private static func captureWindow(host: NSView, appearance: NSAppearance.Name, settle: TimeInterval = 0.15) -> NSBitmapImageRep? {
+        autoreleasepool {
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: appearance)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            if settle > 0 {
+                RunLoop.main.run(until: Date().addingTimeInterval(settle))
+            }
+            let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+            if let rep { host.cacheDisplay(in: host.bounds, to: rep) }
+            window.contentView = nil
+            window.close()
+            return rep
+        }
+    }
+
     static func render(to dir: URL, auth: AuthService, api: APIClient, monitor: PermissionMonitor, engine: DictationEngineProtocol) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let originalLanguage = UILanguage.choice
@@ -174,23 +192,19 @@ enum Gallery {
             UILanguage.choice = language
             for (appearanceName, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 for shot in shots {
-                    let model = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
-                    model.isPreview = true
-                    model.fnUsage = .nothing
-                    shot.configure(model)
-                    let view = OnboardingView(model: model)
-                    let host = NSHostingView(rootView: view)
-                    host.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
-                    let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                    window.appearance = NSAppearance(named: appearance)
-                    window.contentView = host
-                    host.layoutSubtreeIfNeeded()
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.15)) // let SwiftUI settle animations' first frame
-                    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
-                    host.cacheDisplay(in: host.bounds, to: rep)
-                    let url = dir.appendingPathComponent("\(shot.name)-\(language)-\(appearanceName).png")
-                    try? rep.representation(using: .png, properties: [:])?.write(to: url)
-                    count += 1
+                    autoreleasepool {
+                        let model = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
+                        model.isPreview = true
+                        model.fnUsage = .nothing
+                        shot.configure(model)
+                        let view = OnboardingView(model: model)
+                        let host = NSHostingView(rootView: view)
+                        host.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
+                        guard let rep = captureWindow(host: host, appearance: appearance, settle: 0.15) else { return }
+                        let url = dir.appendingPathComponent("\(shot.name)-\(language)-\(appearanceName).png")
+                        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+                        count += 1
+                    }
                 }
             }
         }
@@ -210,24 +224,22 @@ enum Gallery {
             for (appearanceName, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 for (sizeName, size) in [("default", NSSize(width: 820, height: 600)), ("minimum", NSSize(width: 720, height: 520))] {
                 for pane in SettingsView.Pane.allCases {
-                    let model = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
-                    model.isPreview = true; model.fnUsage = .nothing
-                    model.auth.previewSignedIn(UserProfile(id: "preview", email: "you@company.com", name: "You", picture: nil))
-                    model.connections = ["gmail": "active", "slack": "active"]
-                    model.cards = sampleCards; model.savedCards = sampleCards
-                    model.triggers = Prefs.defaultTriggers
-                    let words = VocabularyModel(api: api)
-                    words.preview = true; words.list = Self.sampleVocab
-                    let meetings = makePreviewMeetings()
-                    let host = NSHostingView(rootView: SettingsView(model: model, words: words, pane: pane, meetings: meetings, onSignOut: {}))
-                    host.frame = NSRect(origin: .zero, size: size)
-                    let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                    window.appearance = NSAppearance(named: appearance); window.contentView = host
-                    host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-                    if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                        host.cacheDisplay(in: host.bounds, to: rep)
-                        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("settings-\(pane.rawValue)-\(sizeName)-\(language)-\(appearanceName).png"))
-                        count += 1
+                    autoreleasepool {
+                        let model = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
+                        model.isPreview = true; model.fnUsage = .nothing
+                        model.auth.previewSignedIn(UserProfile(id: "preview", email: "you@company.com", name: "You", picture: nil))
+                        model.connections = ["gmail": "active", "slack": "active"]
+                        model.cards = sampleCards; model.savedCards = sampleCards
+                        model.triggers = Prefs.defaultTriggers
+                        let words = VocabularyModel(api: api)
+                        words.preview = true; words.list = Self.sampleVocab
+                        let meetings = makePreviewMeetings()
+                        let host = NSHostingView(rootView: SettingsView(model: model, words: words, pane: pane, meetings: meetings, onSignOut: {}))
+                        host.frame = NSRect(origin: .zero, size: size)
+                        if let rep = captureWindow(host: host, appearance: appearance, settle: 0.15) {
+                            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("settings-\(pane.rawValue)-\(sizeName)-\(language)-\(appearanceName).png"))
+                            count += 1
+                        }
                     }
                 }
             }
@@ -237,43 +249,39 @@ enum Gallery {
                     ("settings-keys-signedin-free", true, SettingsView.Pane.keys),
                     ("settings-general-signedin-free", true, SettingsView.Pane.general),
                 ] {
-                    let lockedModel = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
-                    lockedModel.isPreview = true; lockedModel.fnUsage = .nothing
-                    if signedInFree {
-                        lockedModel.auth.previewSignedIn(UserProfile(id: "free-user", email: "free@example.com", name: "Minji", picture: nil, guest: true))
-                        lockedModel.billing = BillingSummary(plan: "free", status: "none", entitled: false, pro_required: true, price_usd_monthly: 19, current_period_end: nil, cancel_at_period_end: false, has_customer: false, checkout_available: true)
-                    } else {
-                        lockedModel.auth.previewSignedIn(nil)
-                    }
-                    lockedModel.triggers = Prefs.defaultTriggers
-                    lockedModel.tidyKeys = [.default]
-                    let lockedWords = VocabularyModel(api: api); lockedWords.preview = true
-                    let lockedHost = NSHostingView(rootView: SettingsView(model: lockedModel, words: lockedWords, pane: pane, meetings: makePreviewMeetings(), onSignOut: {}))
-                    lockedHost.frame = NSRect(x: 0, y: 0, width: 820, height: 600)
-                    let lockedWin = NSWindow(contentRect: lockedHost.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                    lockedWin.appearance = NSAppearance(named: appearance); lockedWin.contentView = lockedHost
-                    lockedHost.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-                    if let rep = lockedHost.bitmapImageRepForCachingDisplay(in: lockedHost.bounds) {
-                        lockedHost.cacheDisplay(in: lockedHost.bounds, to: rep)
-                        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(shotName)-\(language)-\(appearanceName).png"))
-                        count += 1
+                    autoreleasepool {
+                        let lockedModel = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
+                        lockedModel.isPreview = true; lockedModel.fnUsage = .nothing
+                        if signedInFree {
+                            lockedModel.auth.previewSignedIn(UserProfile(id: "free-user", email: "free@example.com", name: "Minji", picture: nil, guest: true))
+                            lockedModel.billing = BillingSummary(plan: "free", status: "none", entitled: false, pro_required: true, price_usd_monthly: 19, current_period_end: nil, cancel_at_period_end: false, has_customer: false, checkout_available: true)
+                        } else {
+                            lockedModel.auth.previewSignedIn(nil)
+                        }
+                        lockedModel.triggers = Prefs.defaultTriggers
+                        lockedModel.tidyKeys = [.default]
+                        let lockedWords = VocabularyModel(api: api); lockedWords.preview = true
+                        let lockedHost = NSHostingView(rootView: SettingsView(model: lockedModel, words: lockedWords, pane: pane, meetings: makePreviewMeetings(), onSignOut: {}))
+                        lockedHost.frame = NSRect(x: 0, y: 0, width: 820, height: 600)
+                        if let rep = captureWindow(host: lockedHost, appearance: appearance, settle: 0.15) {
+                            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(shotName)-\(language)-\(appearanceName).png"))
+                            count += 1
+                        }
                     }
                 }
 
                 // Empty "My words" state.
-                let emptyModel = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
-                emptyModel.isPreview = true; emptyModel.fnUsage = .nothing
-                emptyModel.auth.previewSignedIn(UserProfile(id: "preview", email: "you@company.com", name: "You", picture: nil))
-                let emptyWords = VocabularyModel(api: api); emptyWords.preview = true; emptyWords.list = VocabList(terms: [], stats: .init(total: 0, hints: 0, replacements: 0))
-                let emptyHost = NSHostingView(rootView: SettingsView(model: emptyModel, words: emptyWords, pane: .words, meetings: makePreviewMeetings(), onSignOut: {}))
-                emptyHost.frame = NSRect(x: 0, y: 0, width: 820, height: 600)
-                let emptyWin = NSWindow(contentRect: emptyHost.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                emptyWin.appearance = NSAppearance(named: appearance); emptyWin.contentView = emptyHost
-                emptyHost.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-                if let rep = emptyHost.bitmapImageRepForCachingDisplay(in: emptyHost.bounds) {
-                    emptyHost.cacheDisplay(in: emptyHost.bounds, to: rep)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("settings-words-empty-\(language)-\(appearanceName).png"))
-                    count += 1
+                autoreleasepool {
+                    let emptyModel = OnboardingModel(auth: auth, api: api, monitor: monitor, engine: engine)
+                    emptyModel.isPreview = true; emptyModel.fnUsage = .nothing
+                    emptyModel.auth.previewSignedIn(UserProfile(id: "preview", email: "you@company.com", name: "You", picture: nil))
+                    let emptyWords = VocabularyModel(api: api); emptyWords.preview = true; emptyWords.list = VocabList(terms: [], stats: .init(total: 0, hints: 0, replacements: 0))
+                    let emptyHost = NSHostingView(rootView: SettingsView(model: emptyModel, words: emptyWords, pane: .words, meetings: makePreviewMeetings(), onSignOut: {}))
+                    emptyHost.frame = NSRect(x: 0, y: 0, width: 820, height: 600)
+                    if let rep = captureWindow(host: emptyHost, appearance: appearance, settle: 0.1) {
+                        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("settings-words-empty-\(language)-\(appearanceName).png"))
+                        count += 1
+                    }
                 }
 
                 // Meeting panel states (invitation, recording pill/card, call-ended countdown, saved+progress+ETA, almost done, finished, error).
@@ -312,17 +320,15 @@ enum Gallery {
                 ]
                 let backdrop = appearanceName == "dark" ? Color(red: 0.13, green: 0.13, blue: 0.15) : Color(red: 0.93, green: 0.93, blue: 0.94)
                 for (shotName, compact, configure) in meetingShots {
-                    let coord = makePreviewMeetings()
-                    configure(coord)
-                    let host = NSHostingView(rootView: MeetingPanelView(coordinator: coord, startCompact: compact).padding(8).background(backdrop))
-                    host.frame = NSRect(origin: .zero, size: host.fittingSize)
-                    let win = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                    win.appearance = NSAppearance(named: appearance); win.contentView = host
-                    host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-                    if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                        host.cacheDisplay(in: host.bounds, to: rep)
-                        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(shotName)-\(language)-\(appearanceName).png"))
-                        count += 1
+                    autoreleasepool {
+                        let coord = makePreviewMeetings()
+                        configure(coord)
+                        let host = NSHostingView(rootView: MeetingPanelView(coordinator: coord, startCompact: compact).padding(8).background(backdrop))
+                        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                        if let rep = captureWindow(host: host, appearance: appearance, settle: 0.1) {
+                            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(shotName)-\(language)-\(appearanceName).png"))
+                            count += 1
+                        }
                     }
                 }
         }
@@ -352,16 +358,14 @@ enum Gallery {
             }
             // Menu header
             for dark in [false, true] {
-                let header = MenuHeaderModel(); header.state = L("menu.ready"); header.account = "you@company.com"
-                let host = NSHostingView(rootView: MenuHeader(model: header).padding(.vertical, 6).background(Color(nsColor: .windowBackgroundColor)))
-                host.frame = NSRect(origin: .zero, size: host.fittingSize)
-                let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); window.contentView = host
-                host.layoutSubtreeIfNeeded()
-                if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                    host.cacheDisplay(in: host.bounds, to: rep)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("menu-header-\(language)-\(dark ? "dark" : "light").png"))
-                    count += 1
+                autoreleasepool {
+                    let header = MenuHeaderModel(); header.state = L("menu.ready"); header.account = "you@company.com"
+                    let host = NSHostingView(rootView: MenuHeader(model: header).padding(.vertical, 6).background(Color(nsColor: .windowBackgroundColor)))
+                    host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                    if let rep = captureWindow(host: host, appearance: dark ? .darkAqua : .aqua, settle: 0) {
+                        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("menu-header-\(language)-\(dark ? "dark" : "light").png"))
+                        count += 1
+                    }
                 }
             }
         }
