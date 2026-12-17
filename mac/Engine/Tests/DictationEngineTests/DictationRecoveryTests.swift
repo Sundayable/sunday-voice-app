@@ -88,6 +88,27 @@ final class DictationRecoveryTests: XCTestCase {
         XCTAssertEqual(engine.state, .failed(.server("audio_saved")))
     }
 
+    func testRateLimitedFailureSurfacesRateLimitedStateAndKeepsAudioRetryable() async throws {
+        let journal = store(), socket = FakeSocket()
+        let pipeline = TurnPipeline(socket: socket, rewriter: FakeRewriter { text, _ in text })
+        let config = EngineConfiguration(apiBaseURL: URL(string: "https://tests.invalid")!, soundsEnabled: false)
+        let engine = DictationEngine(microphone: RecoveryMicrophone(), pipeline: pipeline, recovery: journal, configuration: config)
+        defer { engine.stop() }
+        let fixture = Task { await engine.runFixture(Data(count: 12_000), mode: .bilingual) }
+        let started = uptime()
+        while socket.appended == 0 && uptime() - started < 2 { try await Task.sleep(nanoseconds: 1_000_000) }
+        guard socket.appended > 0 else { fixture.cancel(); return XCTFail("Fixture did not start") }
+        socket.onEvent?(.error(code: "rate_limited"))
+        while socket.connects == 0 && uptime() - started < 2 { try await Task.sleep(nanoseconds: 1_000_000) }
+        socket.onEvent?(.error(code: "rate_limited"))
+        _ = await fixture.value
+        let end = uptime() + 1
+        while case .processing = engine.state, uptime() < end { try await Task.sleep(nanoseconds: 5_000_000) }
+        let record = try XCTUnwrap(journal.list().first)
+        XCTAssertEqual(record.errorCode, "STT_rate_limited")
+        XCTAssertEqual(engine.state, .failed(.server("rate_limited")))
+    }
+
     func testHistoryWriteAndPasteFailureKeepAudioRetryable() async throws {
         let savedBoard = Paster.snapshot(.general)
         defer {
@@ -509,6 +530,131 @@ final class DictationRecoveryTests: XCTestCase {
 
         XCTAssertEqual(engine.state, .failed(.tooShort))
         XCTAssertTrue(journal.list().isEmpty, "Tiny <0.1s tap must not leave an orphan in DictationRecovery")
+    }
+
+    func testFrictionSignalsEmitRetryEmptyUndoAndRedictationWithoutText() async throws {
+        let journal = store(), socket = FakeSocket(), mic = ControllableMicrophone()
+        let pipeline = TurnPipeline(socket: socket, rewriter: FakeRewriter { text, _ in text })
+        let config = EngineConfiguration(apiBaseURL: URL(string: "https://tests.invalid")!, soundsEnabled: false, localDictationEnabled: true)
+        let engine = DictationEngine(microphone: mic, pipeline: pipeline, recovery: journal, configuration: config)
+        engine.localTranscriber = StubLocalTranscriber(ready: true, result: "")
+        defer { engine.stop() }
+
+        var events: [DiagnosticEvent] = []
+        engine.onDiagnostic = { events.append($0) }
+
+        // 1) >= 0.5s spoken turn with empty transcript emits dictation_empty, and immediate next turn emits dictation_redictation(after_empty)
+        engine.beginForTesting(mode: .bilingual)
+        mic.emit(Data(repeating: 4, count: 36_000)) // 0.75s >= 0.5s threshold, < 1.5s substantial threshold
+        engine.releaseForTesting()
+        try await Task.sleep(nanoseconds: 60_000_000)
+        await engine.waitForLocalQueueForTesting()
+
+        let emptyEvt = try XCTUnwrap(events.first { $0.name == "dictation_empty" })
+        XCTAssertEqual(emptyEvt.outcome, "no_speech")
+        XCTAssertEqual(emptyEvt.mode, "bilingual")
+
+        engine.beginForTesting(mode: .bilingual)
+        engine.cancelForTesting()
+        let redictAfterEmpty = try XCTUnwrap(events.first { $0.name == "dictation_redictation" && $0.outcome == "after_empty" })
+        XCTAssertEqual(redictAfterEmpty.mode, "bilingual")
+
+        // 2) Manual retry of a saved failed dictation emits dictation_retry(manual)
+        events.removeAll()
+        try journal.begin(id: "retry-1", mode: .english, appName: "Slack", bundleID: "com.tinyspeck.slackmacgap")
+        try journal.append(Data(repeating: 2, count: 12_000), id: "retry-1")
+        try journal.checkpoint("retry-1", error: "STT_rate_limited")
+        try journal.seal("retry-1")
+        await engine.retryTranscription(id: "retry-1")
+        let retryEvt = try XCTUnwrap(events.first { $0.name == "dictation_retry" })
+        XCTAssertEqual(retryEvt.turnID, "retry-1")
+        XCTAssertEqual(retryEvt.outcome, "manual")
+        XCTAssertEqual(retryEvt.errorCode, "STT_rate_limited")
+        XCTAssertEqual(retryEvt.mode, "english")
+        XCTAssertEqual(retryEvt.appBundleID, "com.tinyspeck.slackmacgap")
+
+        // 3) Cmd+Z within 10s in the same app emits dictation_undo(cmd_z); Cmd+Shift+Z redo and other apps are ignored
+        events.removeAll()
+        let now = uptime()
+        engine.frontmostPIDProvider = { 4242 }
+        engine.recordDeliveredPasteForTesting(id: "turn-undo", pid: 4242, bundleID: "com.tinyspeck.slackmacgap", mode: .bilingual, at: now - 1.5)
+        XCTAssertFalse(engine.handleUndoShortcutIfApplicable(keyCode: 6, flags: [.maskCommand, .maskShift], now: now), "Redo must not count as undo")
+        engine.frontmostPIDProvider = { 9999 }
+        XCTAssertFalse(engine.handleUndoShortcutIfApplicable(keyCode: 6, flags: [.maskCommand], now: now), "Cmd+Z in another app must not count")
+        engine.frontmostPIDProvider = { 4242 }
+        XCTAssertTrue(engine.handleUndoShortcutIfApplicable(keyCode: 6, flags: [.maskCommand], now: now))
+        XCTAssertFalse(engine.handleUndoShortcutIfApplicable(keyCode: 6, flags: [.maskCommand], now: now + 0.1), "Second Cmd+Z must not double-count")
+        let undoEvt = try XCTUnwrap(events.first { $0.name == "dictation_undo" })
+        XCTAssertEqual(undoEvt.turnID, "turn-undo")
+        XCTAssertEqual(undoEvt.outcome, "cmd_z")
+        XCTAssertEqual(undoEvt.appBundleID, "com.tinyspeck.slackmacgap")
+    }
+
+    func testShortProNoSpeechRetiresRecoveryAndShowsNoSpeechWithoutFailSpam() async throws {
+        let journal = store(), socket = FakeSocket(), mic = ControllableMicrophone()
+        let pipeline = TurnPipeline(socket: socket, rewriter: FakeRewriter { text, _ in text })
+        let config = EngineConfiguration(apiBaseURL: URL(string: "https://tests.invalid")!, soundsEnabled: false)
+        let engine = DictationEngine(microphone: mic, pipeline: pipeline, recovery: journal, configuration: config)
+        defer { engine.stop() }
+
+        var events: [DiagnosticEvent] = []
+        var notices: [DictationNotice?] = []
+        engine.onDiagnostic = { events.append($0) }
+        engine.onRecordingNotice = { notices.append($0) }
+
+        engine.beginForTesting(mode: .bilingual)
+        let started = uptime()
+        while socket.connects == 0 && uptime() - started < 2 { try await Task.sleep(nanoseconds: 2_000_000) }
+        // 0.75s (< 1.5s substantial threshold, >= 0.5s empty-capture threshold) with empty transcript.
+        mic.emit(Data(repeating: 1, count: 36_000))
+        engine.releaseForTesting()
+        let commitWait = uptime() + 2
+        while socket.commits == 0 && uptime() < commitWait { try await Task.sleep(nanoseconds: 2_000_000) }
+        socket.onEvent?(.completed(item: "i1", transcript: ""))
+
+        let end = uptime() + 2
+        while engine.state != .failed(.noSpeech) && uptime() < end { try await Task.sleep(nanoseconds: 5_000_000) }
+
+        XCTAssertEqual(engine.state, .failed(.noSpeech), "Short Pro no_speech should show calm noSpeech instead of audio_saved")
+        XCTAssertTrue(journal.list().isEmpty, "Short Pro no_speech must retire its recovery file instead of leaving an orphan")
+        XCTAssertFalse(notices.contains(.recoveryAvailable), "Short Pro no_speech must not show Retry/Audio Saved banner")
+        XCTAssertFalse(events.contains { $0.name == "dictation_fail" }, "Short Pro no_speech (<1.5s) must not spam dictation_fail")
+        let emptyEvt = try XCTUnwrap(events.first { $0.name == "dictation_empty" })
+        XCTAssertEqual(emptyEvt.outcome, "no_speech")
+    }
+
+    func testSubstantialProNoSpeechKeepsRecoveryAudioAndEmitsFailure() async throws {
+        let journal = store(), socket = FakeSocket(), mic = ControllableMicrophone()
+        let pipeline = TurnPipeline(socket: socket, rewriter: FakeRewriter { text, _ in text })
+        let config = EngineConfiguration(apiBaseURL: URL(string: "https://tests.invalid")!, soundsEnabled: false)
+        let engine = DictationEngine(microphone: mic, pipeline: pipeline, recovery: journal, configuration: config)
+        defer { engine.stop() }
+
+        var events: [DiagnosticEvent] = []
+        var notices: [DictationNotice?] = []
+        engine.onDiagnostic = { events.append($0) }
+        engine.onRecordingNotice = { notices.append($0) }
+
+        engine.beginForTesting(mode: .bilingual)
+        let started = uptime()
+        while socket.connects == 0 && uptime() - started < 2 { try await Task.sleep(nanoseconds: 2_000_000) }
+        // 1.6s (>= 1.5s substantial threshold) with empty transcript must keep audio retryable.
+        mic.emit(Data(repeating: 2, count: 76_800))
+        engine.releaseForTesting()
+        let commitWait = uptime() + 2
+        while socket.commits == 0 && uptime() < commitWait { try await Task.sleep(nanoseconds: 2_000_000) }
+        socket.onEvent?(.completed(item: "i1", transcript: ""))
+
+        let end = uptime() + 2
+        while engine.state != .failed(.server("audio_saved")) && uptime() < end { try await Task.sleep(nanoseconds: 5_000_000) }
+
+        XCTAssertEqual(engine.state, .failed(.server("audio_saved")), "Substantial Pro no_speech must preserve retryable audio_saved state")
+        let record = try XCTUnwrap(journal.list().first)
+        XCTAssertEqual(record.audioBytes, 76_800)
+        XCTAssertEqual(record.errorCode, "no_speech")
+        XCTAssertTrue(notices.contains(.recoveryAvailable))
+        XCTAssertTrue(events.contains { $0.name == "dictation_fail" && $0.errorCode == "no_speech" })
+        XCTAssertTrue(events.contains { $0.name == "dictation_empty" && $0.outcome == "no_speech" })
     }
 }
 

@@ -163,7 +163,7 @@ struct MeetingChunk: Codable, Sendable {
     var endedAt: Date? = nil
 }
 
-/// How a finished transcript was produced. All of it happened on this Mac.
+/// How a finished transcript was produced (either on this Mac or via Sunday Voice Pro Cloud).
 struct MeetingTranscriptionInfo: Codable, Equatable, Sendable {
     var speechModel: String
     var speakerModel: String?
@@ -171,6 +171,8 @@ struct MeetingTranscriptionInfo: Codable, Equatable, Sendable {
     var audioSeconds: Double
     var processingSeconds: Double
     var speakerCount: Int
+    /// `"cloud"` when transcribed via Sunday Voice Pro Cloud; `"local"` (or nil for older files) when on-device.
+    var mode: String? = nil
 }
 
 struct MeetingDocument: Codable, Sendable {
