@@ -2,6 +2,7 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 import DictationEngine
+import LocalMeetingEngine
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
@@ -45,6 +46,9 @@ struct SettingsView: View {
     var autoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates
     var onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil
     var onOpenFeedback: (() -> Void)? = nil
+    var updateReminder: UpdateReminder? = nil
+    var onUpdateNow: (() -> Void)? = nil
+    var onUpdateChannelChange: ((Bool) -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
 
     init(model: OnboardingModel, words: VocabularyModel, pane: Pane = .account,
@@ -52,7 +56,10 @@ struct SettingsView: View {
          onSignOut: @escaping () -> Void, onLocalDictationToggled: ((Bool) -> Void)? = nil,
          autoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates,
          onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil,
-         onOpenFeedback: (() -> Void)? = nil) {
+         onOpenFeedback: (() -> Void)? = nil,
+         updateReminder: UpdateReminder? = nil,
+         onUpdateNow: (() -> Void)? = nil,
+         onUpdateChannelChange: ((Bool) -> Void)? = nil) {
         self.model = model; self.words = words; self.meetings = meetings
         self.navigation = navigation ?? SettingsNavigation(pane: pane)
         self.onSignOut = onSignOut
@@ -60,6 +67,9 @@ struct SettingsView: View {
         self.autoInstallUpdates = autoInstallUpdates
         self.onAutoInstallUpdatesChange = onAutoInstallUpdatesChange
         self.onOpenFeedback = onOpenFeedback
+        self.updateReminder = updateReminder
+        self.onUpdateNow = onUpdateNow
+        self.onUpdateChannelChange = onUpdateChannelChange
     }
 
     var body: some View {
@@ -76,7 +86,7 @@ struct SettingsView: View {
                         }
                         .padding(.vertical, 7).padding(.horizontal, 10)
                         .foregroundStyle(pane == p ? Theme.onStructure(scheme) : Theme.text(scheme))
-                        .background(RoundedRectangle(cornerRadius: 8).fill(pane == p ? Theme.structure(scheme) : Color.clear))
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(pane == p ? Theme.structure(scheme) : Color.clear))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -87,45 +97,52 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 12).padding(.top, 30)
             .frame(width: 200)
-            .background(scheme == .dark ? Theme.ink.opacity(0.55) : Theme.surface.opacity(0.6))
+            .background(scheme == .dark ? Theme.nightPanel : Theme.band)
             Rectangle().fill(Theme.rule(scheme)).frame(width: 1)
             Group {
-                if pane == .words {
-                    // Has its own scrolling list; give it the pane's exact size so it can never widen the window.
-                    VocabularyView(model: words, embedded: true, isGuest: model.isGuest, isSignedOut: model.isLocalOnly,
-                                   isLocalMode: model.effectiveLocalDictation,
-                                   onOpenAccount: { navigation.pane = .account }).padding(32)
-                } else {
-                    ScrollView {
-                        Group {
-                            switch pane {
-                            case .account: AccountPane(model: model, onSignOut: onSignOut)
-                            case .keys: KeysStep(model: model, context: .settings)
-                            case .handsFree: HandsFreePane(model: model, onOpenKeys: { navigation.pane = .keys })
-                            case .voice: VoicePane(model: model, onOpenAccount: { navigation.pane = .account })
-                            case .words: EmptyView()
-                            case .meetings:
-                                if let meetings {
-                                    MeetingSettingsView(coordinator: meetings, isGuest: model.isGuest,
-                                                        googleCalendarAllowed: model.googleCalendarAllowed)
-                                } else { Text("Meeting transcription stays on this Mac.") }
-                            case .general: GeneralPane(model: model,
-                                                       onSoundsChange: model.engine.updateSoundsEnabled,
-                                                       onRecentContextChange: model.engine.updateRecentContextEnabled,
-                                                       onScreenContextChange: model.engine.updateScreenContextEnabled,
-                                                       onLocalDictationChange: { on in
-                                                           model.engine.updateLocalDictationEnabled(on)
-                                                           onLocalDictationToggled?(on)
-                                                       },
-                                                       localModelReady: model.localModelReady || (model.engine.localTranscriber?.isReady ?? (meetings?.modelReady ?? false)),
-                                                       onOpenMeetings: { navigation.pane = .meetings },
-                                                       onClipboardChange: model.engine.updateKeepTranscriptOnClipboard,
-                                                       initialAutoInstallUpdates: autoInstallUpdates,
-                                                       onAutoInstallUpdatesChange: onAutoInstallUpdatesChange,
-                                                       onOpenFeedback: onOpenFeedback)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let updateReminder, let onUpdateNow {
+                        SettingsUpdateBannerHost(reminder: updateReminder, onUpdateNow: onUpdateNow)
+                    }
+                    if pane == .words {
+                        // Has its own scrolling list; give it the pane's exact size so it can never widen the window.
+                        VocabularyView(model: words, embedded: true, isGuest: model.isGuest, isSignedOut: model.isLocalOnly,
+                                       isLocalMode: model.effectiveLocalDictation,
+                                       onOpenAccount: { navigation.pane = .account }).padding(32)
+                    } else {
+                        ScrollView {
+                            Group {
+                                switch pane {
+                                case .account: AccountPane(model: model, onSignOut: onSignOut)
+                                case .keys: KeysStep(model: model, context: .settings)
+                                case .handsFree: HandsFreePane(model: model, onOpenKeys: { navigation.pane = .keys })
+                                case .voice: VoicePane(model: model, onOpenAccount: { navigation.pane = .account })
+                                case .words: EmptyView()
+                                case .meetings:
+                                    if let meetings {
+                                        MeetingSettingsView(coordinator: meetings, isGuest: model.isGuest,
+                                                            googleCalendarAllowed: model.googleCalendarAllowed)
+                                    } else { Text("Meeting transcription settings.") }
+                                case .general: GeneralPane(model: model,
+                                                           onSoundsChange: model.engine.updateSoundsEnabled,
+                                                           onRecentContextChange: model.engine.updateRecentContextEnabled,
+                                                           onScreenContextChange: model.engine.updateScreenContextEnabled,
+                                                           onLocalDictationChange: { on in
+                                                               model.engine.updateLocalDictationEnabled(on)
+                                                               onLocalDictationToggled?(on)
+                                                           },
+                                                           localModelReady: model.localModelReady || (model.engine.localTranscriber?.isReady ?? (meetings?.modelReady ?? false)),
+                                                           onOpenMeetings: { navigation.pane = .meetings },
+                                                           onClipboardChange: model.engine.updateKeepTranscriptOnClipboard,
+                                                           initialAutoInstallUpdates: autoInstallUpdates,
+                                                           onAutoInstallUpdatesChange: onAutoInstallUpdatesChange,
+                                                           onOpenFeedback: onOpenFeedback,
+                                                           onCheckUpdates: onUpdateNow,
+                                                           onUpdateChannelChange: onUpdateChannelChange)
+                                }
                             }
+                            .padding(32).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(32).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -174,7 +191,7 @@ private struct AccountPane: View {
             } else {
                 Card(highlighted: true) {
                     HStack(spacing: 12) {
-                        Image(systemName: "laptopcomputer").font(.system(size: 24)).foregroundStyle(Theme.approval)
+                        Image(systemName: "laptopcomputer").font(.system(size: 24)).foregroundStyle(Theme.state(scheme))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: L("settings.account.localTitle")).font(Theme.display(16))
                             Text(verbatim: L("settings.account.localBody")).font(Theme.text(12.5)).foregroundStyle(Theme.muted(scheme))
@@ -278,7 +295,7 @@ private struct UpcomingProSection: View {
                 .onChange(of: notify.wrappedValue) { _, on in onSave(on) }
                 if notify.wrappedValue {
                     Text(verbatim: L("settings.upcoming.notified"))
-                        .font(Theme.text(11)).foregroundStyle(Theme.approval)
+                        .font(Theme.text(11)).foregroundStyle(Theme.state(scheme))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -381,7 +398,7 @@ struct SubscriptionCard: View {
                             .disabled(model.loadingBilling)
                     }
                     Text(verbatim: L("billing.freeLocalReadyNote"))
-                        .font(Theme.text(11.5)).foregroundStyle(Theme.approval)
+                        .font(Theme.text(11.5)).foregroundStyle(Theme.state(scheme))
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -480,6 +497,8 @@ private struct GeneralPane: View {
     var onClipboardChange: (Bool) -> Void
     var onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil
     var onOpenFeedback: (() -> Void)? = nil
+    var onCheckUpdates: (() -> Void)? = nil
+    var onUpdateChannelChange: ((Bool) -> Void)? = nil
     @State private var keepOnClipboard = Prefs.keepTranscriptOnClipboard
     @State private var sounds = Prefs.soundsEnabled
     @State private var recentContext = Prefs.useRecentContext
@@ -500,7 +519,9 @@ private struct GeneralPane: View {
          onClipboardChange: @escaping (Bool) -> Void,
          initialAutoInstallUpdates: Bool = Prefs.automaticallyInstallUpdates,
          onAutoInstallUpdatesChange: ((Bool) -> Void)? = nil,
-         onOpenFeedback: (() -> Void)? = nil) {
+         onOpenFeedback: (() -> Void)? = nil,
+         onCheckUpdates: (() -> Void)? = nil,
+         onUpdateChannelChange: ((Bool) -> Void)? = nil) {
         self.model = model
         self.onSoundsChange = onSoundsChange
         self.onRecentContextChange = onRecentContextChange
@@ -511,6 +532,8 @@ private struct GeneralPane: View {
         self.onClipboardChange = onClipboardChange
         self.onAutoInstallUpdatesChange = onAutoInstallUpdatesChange
         self.onOpenFeedback = onOpenFeedback
+        self.onCheckUpdates = onCheckUpdates
+        self.onUpdateChannelChange = onUpdateChannelChange
         self._autoInstallUpdates = State(initialValue: initialAutoInstallUpdates)
     }
 
@@ -583,16 +606,21 @@ private struct GeneralPane: View {
 
                         if inLocalMode {
                             Rectangle().fill(Theme.rule(scheme)).frame(height: 1)
+                            let usingCohere = model.activeLocalBackendID == CohereModelVariant.nano8Bit.rawValue
                             if modelReady {
                                 Label {
-                                    Text(verbatim: UILanguage.isKorean
-                                         ? "로컬 음성 모델 준비됨 · Whisper large-v3-turbo"
-                                         : "Local speech model ready · Whisper large-v3-turbo")
+                                    Text(verbatim: usingCohere
+                                         ? (UILanguage.isKorean
+                                            ? "로컬 음성 모델 준비됨 · Cohere Transcribe 2 Nano (8-bit MLX)"
+                                            : "Local speech model ready · Cohere Transcribe 2 Nano (8-bit MLX)")
+                                         : (UILanguage.isKorean
+                                            ? "로컬 음성 모델 준비됨 · Whisper large-v3-turbo"
+                                            : "Local speech model ready · Whisper large-v3-turbo"))
                                         .font(Theme.text(11.5, medium: true))
                                 } icon: {
                                     Image(systemName: "checkmark.circle.fill")
                                 }
-                                .foregroundStyle(Theme.approval)
+                                .foregroundStyle(Theme.state(scheme))
                             } else if model.localModelDownloading {
                                 VStack(alignment: .leading, spacing: 5) {
                                     ProgressView(value: min(1, max(0, model.localModelProgress)))
@@ -607,6 +635,56 @@ private struct GeneralPane: View {
                                     Button(L("settings.localDictation.setup"), action: onOpenMeetings)
                                         .buttonStyle(.link).font(Theme.text(11.5))
                                 }
+                            }
+                            if model.isAppleSilicon {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Text(verbatim: UILanguage.isKorean ? "로컬 엔진 (Apple Silicon)" : "Local engine (Apple Silicon)")
+                                            .font(Theme.text(11.5, medium: true))
+                                            .foregroundStyle(Theme.muted(scheme))
+                                        Spacer()
+                                        Picker("", selection: Binding<LocalDictationEnginePreference>(
+                                            get: { model.localDictationEngine },
+                                            set: { model.updateLocalDictationEngine($0) }
+                                        )) {
+                                            Text(UILanguage.isKorean ? "자동 (Cohere 우선)" : "Auto (Cohere first)").tag(LocalDictationEnginePreference.automatic)
+                                            Text("Cohere 2 Nano").tag(LocalDictationEnginePreference.cohereNano)
+                                            Text("WhisperKit").tag(LocalDictationEnginePreference.whisperKit)
+                                        }
+                                        .labelsHidden().frame(width: 170)
+                                    }
+                                    if !model.cohereNanoReady {
+                                        if model.cohereDownloading == .nano8Bit {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                ProgressView(value: min(1, max(0, model.cohereDownloadProgress)))
+                                                    .progressViewStyle(.linear)
+                                                Text(verbatim: UILanguage.isKorean
+                                                     ? "Cohere 2 Nano 다운로드 중 — \(Int((model.cohereDownloadProgress * 100).rounded()))%"
+                                                     : "Downloading Cohere 2 Nano — \(Int((model.cohereDownloadProgress * 100).rounded()))%")
+                                                    .font(Theme.text(11, medium: true)).foregroundStyle(Theme.muted(scheme))
+                                            }
+                                        } else {
+                                            HStack(spacing: 10) {
+                                                Button(UILanguage.isKorean
+                                                       ? "Cohere 2 Nano 받기 (약 565 MB · 11× 빠름)"
+                                                       : "Download Cohere 2 Nano (~565 MB · 11× faster)") {
+                                                    model.downloadCohereModel(.nano8Bit)
+                                                }
+                                                .buttonStyle(GhostButton())
+                                                .disabled(model.localModelDownloading || model.cohereDownloading != nil)
+                                            }
+                                            Text(verbatim: UILanguage.isKorean
+                                                 ? "선택 설치 · SHA-256 무결성 검증 · 여유 공간 1.2 GB 필요 · 미팅 엔진과 모델 공유"
+                                                 : "Explicit download · SHA-256 verified · 1.2 GB free disk needed · shared with Meetings")
+                                                .font(Theme.text(10.5)).foregroundStyle(Theme.muted(scheme))
+                                        }
+                                    }
+                                    if let cErr = model.cohereDownloadError {
+                                        Text(verbatim: cErr).font(Theme.text(11)).foregroundStyle(.red)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .padding(.top, 2)
                             }
                             if let error = model.localModelError {
                                 Text(verbatim: error).font(Theme.text(11.5)).foregroundStyle(.red)
@@ -641,6 +719,14 @@ private struct GeneralPane: View {
                                           detail: L("settings.betaUpdates.body"),
                                           isOn: $betaChannel) { on in
                             Prefs.updateChannel = on ? "beta" : "stable"
+                            onUpdateChannelChange?(on)
+                        }
+                        if let onCheckUpdates {
+                            HStack {
+                                Button(L("menu.updates"), action: onCheckUpdates)
+                                    .buttonStyle(GhostButton())
+                                Spacer()
+                            }
                         }
                         SettingsToggleRow(title: L("settings.sounds"), isOn: $sounds) { on in
                             Prefs.soundsEnabled = on; onSoundsChange(on)
@@ -741,5 +827,48 @@ private struct GeneralPane: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Non-blocking in-app update banner pinned at the top of Settings whenever a newer version is available.
+private struct SettingsUpdateBannerHost: View {
+    @ObservedObject var reminder: UpdateReminder
+    let onUpdateNow: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let version = reminder.availableVersion {
+            let ready = reminder.stagedAutoInstallVersion != nil
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Theme.state(scheme))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(verbatim: ready ? L("update.banner.readyTitle", version) : L("update.banner.title", version))
+                                .font(Theme.text(13.5, medium: true))
+                            Chip(text: L("update.banner.badge"), ok: true)
+                        }
+                        Text(verbatim: ready ? L("update.banner.readyBody") : L("update.banner.body"))
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.muted(scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button(L("hud.button.whatsNew")) {
+                        NSWorkspace.shared.open(UpdateReminder.whatsNewURL(version: version))
+                    }
+                    .buttonStyle(.link)
+                    .font(Theme.text(12))
+                    Button(ready ? L("hud.button.restartUpdate") : L("hud.button.updateNow"), action: onUpdateNow)
+                        .buttonStyle(PrimaryButton())
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(scheme == .dark ? Theme.nightPanel : Theme.band)
+                Rectangle().fill(Theme.rule(scheme)).frame(height: 1)
+            }
+        }
     }
 }

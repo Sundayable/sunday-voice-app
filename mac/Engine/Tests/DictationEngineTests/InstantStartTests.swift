@@ -229,6 +229,9 @@ final class InstantStartTests: XCTestCase {
 
 private final class InstantTestMicrophone: EngineMicrophone {
     var onFailure: ((String) -> Void)?
+    var onDigitalSilenceRestart: (() -> Void)?
+    var lastStreamWasDigitalSilence = false
+    func forceColdRestart() {}
     var level: Float = 0.25
     var warms = 0, streams = 0, ends = 0, shutdowns = 0
     private var sink: ((Data) -> Void)?
