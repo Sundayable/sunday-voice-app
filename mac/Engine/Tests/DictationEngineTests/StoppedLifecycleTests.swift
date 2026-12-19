@@ -141,6 +141,9 @@ private enum FixtureError: Error { case socketForbidden }
 
 private final class LifecycleMicrophone: EngineMicrophone {
     var onFailure: ((String) -> Void)?
+    var onDigitalSilenceRestart: (() -> Void)?
+    var lastStreamWasDigitalSilence = false
+    func forceColdRestart() {}
     var level: Float = 0
     var warms = 0, streams = 0, ends = 0, shutdowns = 0
     func prepare() {}

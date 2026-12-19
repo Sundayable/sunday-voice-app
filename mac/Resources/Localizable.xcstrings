@@ -582,13 +582,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Audio saved on this Mac"
+            "value": "Couldn't transcribe — tap Retry"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "오디오는 Mac에 저장됐어요"
+            "value": "받아쓰기에 실패했어요 · 다시 시도하세요"
           }
         }
       }
@@ -1035,6 +1035,23 @@
         }
       }
     },
+    "error.micSilent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your mic sent no sound. We reset it. Please try again."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소리가 들어오지 않아 마이크를 초기화했어요. 다시 말씀해 주세요."
+          }
+        }
+      }
+    },
     "error.noMic": {
       "extractionState": "manual",
       "localizations": {
@@ -1150,6 +1167,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "이번 달 600분을 다 쓰셨어요. 다음 달 1일에 다시 열려요."
+          }
+        }
+      }
+    },
+    "error.rateLimited": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too busy right now — try again shortly"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "요청이 몰려 잠시 실패했어요 · 잠시 후 다시 시도하세요"
           }
         }
       }
@@ -2969,6 +3003,23 @@
         }
       }
     },
+    "hud.button.later": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "나중에"
+          }
+        }
+      }
+    },
     "hud.button.openSettings": {
       "extractionState": "manual",
       "localizations": {
@@ -3016,6 +3067,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "다시 연결"
+          }
+        }
+      }
+    },
+    "hud.button.restartUpdate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart now"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금 재시작"
           }
         }
       }
@@ -3084,6 +3152,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "되돌리기"
+          }
+        }
+      }
+    },
+    "hud.button.updateNow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update now"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금 업데이트"
           }
         }
       }
@@ -3420,6 +3505,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "다듬는 중…"
+          }
+        }
+      }
+    },
+    "hud.updateAvailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update to %@ available"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 업데이트가 있어요"
+          }
+        }
+      }
+    },
+    "hud.updateReady": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update %@ ready"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 업데이트 준비됨"
           }
         }
       }
@@ -5158,13 +5277,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Meeting recording — local only"
+            "value": "Meeting recording"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "미팅 녹음 중 — 로컬 전사"
+            "value": "미팅 녹음 중"
           }
         }
       }
@@ -5311,7 +5430,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Transcript ready on this Mac."
+            "value": "Transcript saved on this Mac."
           }
         },
         "ko": {
@@ -10630,6 +10749,91 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ %2$@ 업데이트가 있어요"
+          }
+        }
+      }
+    },
+    "update.banner.badge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업데이트"
+          }
+        }
+      }
+    },
+    "update.banner.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Includes the latest bug fixes and faster, more reliable dictation."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최신 오류 수정과 더 빠르고 안정적인 받아쓰기가 담겨 있어요."
+          }
+        }
+      }
+    },
+    "update.banner.readyBody": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart now to finish installing the update."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지금 다시 시작하면 업데이트가 바로 적용돼요."
+          }
+        }
+      }
+    },
+    "update.banner.readyTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice %@ is ready to install"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice %@ 설치 준비가 끝났어요"
+          }
+        }
+      }
+    },
+    "update.banner.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice %@ is available"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunday Voice %@ 업데이트가 있어요"
           }
         }
       }

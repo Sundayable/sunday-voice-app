@@ -239,6 +239,17 @@ private final class FakeMeetingService: MeetingServiceProviding {
     var speakerModelReady: Bool { modelReady }
     var lastTranscriptURL: URL?
     var keepsAudio = false
+    var enginePreference: MeetingEnginePreference = .whisperKit
+    var cohereNanoReady = false
+    var cohere2BReady = false
+    var isAppleSilicon = true
+    var prepareCohereCalls: [CohereModelVariant] = []
+    func prepareCohereModel(variant: CohereModelVariant) async throws {
+        prepareCohereCalls.append(variant)
+        if variant == .nano8Bit { cohereNanoReady = true }
+        if variant == .full2B8Bit { cohere2BReady = true }
+        changes.send()
+    }
     var transcriptDirectory = URL(fileURLWithPath: "/private/tmp/sunday-voice-meeting-test-unused")
     let changes = PassthroughSubject<Void, Never>()
     var meetingChanges: AnyPublisher<Void, Never> { changes.eraseToAnyPublisher() }
@@ -292,12 +303,19 @@ private final class FakeMeetingCalendar: MeetingCalendarProviding {
 final class MeetingCoordinatorTests: XCTestCase {
     private var suite: String!
     private var defaults: UserDefaults!
+    private var savedLanguage: String?
     override func setUp() {
         super.setUp()
+        savedLanguage = UserDefaults.standard.string(forKey: UILanguage.key)
+        UILanguage.choice = "en"
         suite = "SundayVoice.MeetingTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)!
     }
-    override func tearDown() { defaults.removePersistentDomain(forName: suite); super.tearDown() }
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
+        if let savedLanguage { UILanguage.choice = savedLanguage } else { UserDefaults.standard.removeObject(forKey: UILanguage.key) }
+        super.tearDown()
+    }
 
     private func coordinator(_ service: FakeMeetingService, detector: FakeMeetingDetector = FakeMeetingDetector()) -> MeetingCoordinator {
         let auth = FakeGoogleCalendarAuth()
@@ -1166,6 +1184,75 @@ final class MeetingCoordinatorTests: XCTestCase {
         let out = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sunday-voice-google-calendar-settings.png")
         try data.write(to: out)
         XCTAssertGreaterThan(rep.pixelsWide, 600)
+    }
+
+    func testMeetingEngineDefaultsToWhisperAndOptsIntoCohereOnlyOnAppleSilicon() async {
+        let appleService = FakeMeetingService()
+        appleService.isAppleSilicon = true
+        let appleModel = coordinator(appleService)
+        XCTAssertEqual(appleModel.enginePreference, .whisperKit, "Cohere must be opt-in; WhisperKit stays default")
+        XCTAssertEqual(appleService.prepareCohereCalls.count, 0, "No automatic Cohere download on init")
+
+        appleModel.enginePreference = .cohereNanoAnd2B
+        XCTAssertEqual(appleService.enginePreference, .cohereNanoAnd2B)
+        XCTAssertEqual(defaults.string(forKey: MeetingCoordinator.enginePreferenceKey), MeetingEnginePreference.cohereNanoAnd2B.rawValue)
+
+        // Explicit download updates readiness only when user triggers prepareCohereModel.
+        await appleModel.prepareCohereModel(variant: .nano8Bit)
+        XCTAssertEqual(appleService.prepareCohereCalls, [.nano8Bit])
+        XCTAssertTrue(appleModel.cohereNanoReady)
+
+        // Intel Mac must force WhisperKit even if UserDefaults stored Cohere.
+        let intelService = FakeMeetingService()
+        intelService.isAppleSilicon = false
+        let intelModel = coordinator(intelService)
+        XCTAssertEqual(intelModel.enginePreference, .whisperKit)
+        XCTAssertEqual(intelService.enginePreference, .whisperKit)
+    }
+
+    func testCohereModelDownloadPreflightRefusesLowDiskSpaceBeforeCallingService() {
+        let service = FakeMeetingService()
+        service.isAppleSilicon = true
+        let meetings = coordinator(service)
+        let auth = AuthService()
+        let api = APIClient(auth: auth)
+        let onboarding = OnboardingModel(auth: auth, api: api, monitor: PermissionMonitor(), engine: MockDictationEngine())
+        onboarding.attachMeetings(meetings)
+        onboarding.diskSpaceProvider = { 500_000_000 } // 500 MB < 1.2 GB required for Nano
+
+        onboarding.downloadCohereModel(.nano8Bit)
+        XCTAssertNotNil(onboarding.cohereDownloadError)
+        XCTAssertEqual(service.prepareCohereCalls, [], "Low disk space must block download before starting")
+    }
+
+    func testProCloudMeetingDefaultsAndLocalOnlyPrivacyToggle() {
+        let service = FakeMeetingService()
+        service.modelReady = false
+        let model = coordinator(service)
+
+        // Default privacy toggle is off for Pro users; non-Pro stays local.
+        XCTAssertFalse(model.transcribeOnMacOnly)
+        XCTAssertFalse(model.usesCloudTranscription)
+        XCTAssertTrue(model.needsModelSetup)
+
+        // Turning on Pro entitlement enables Pro Cloud transcription immediately without requiring local models.
+        model.updateProEntitlement(true)
+        XCTAssertTrue(model.usesCloudTranscription)
+        XCTAssertFalse(model.needsModelSetup)
+        XCTAssertTrue(model.needsLocalModelSetup)
+
+        // Enabling "Transcribe on this Mac only" switches back to local mode and persists in UserDefaults.
+        model.transcribeOnMacOnly = true
+        XCTAssertFalse(model.usesCloudTranscription)
+        XCTAssertTrue(model.needsModelSetup)
+        XCTAssertTrue(defaults.bool(forKey: MeetingCoordinator.transcribeOnMacOnlyPreferenceKey))
+
+        // Cloud upload progress summary reflects uploading instead of loading local models.
+        let detail = MeetingTranscriptionProgress(fraction: 0.0, processedAudioSeconds: 0, totalAudioSeconds: 1800)
+        let cloudSummary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: false, usesCloud: true)
+        XCTAssertEqual(cloudSummary.etaLabel, "Uploading meeting audio…")
+        let localSummary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: false, usesCloud: false)
+        XCTAssertEqual(localSummary.etaLabel, "Loading speech models…")
     }
 }
 

@@ -1,8 +1,82 @@
 import AppKit
+import Combine
 import CoreGraphics
 import OSLog
 import Sparkle
 import UserNotifications
+
+struct ServerVersionInfo: Equatable {
+    let version: String
+    let build: String
+    let recommended: Bool
+}
+
+enum UpdateVersionCheck {
+    private static func parseSemver(_ raw: String) -> [Int]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = (trimmed.hasPrefix("v") || trimmed.hasPrefix("V")) ? String(trimmed.dropFirst()) : trimmed
+        let parts = clean.split(separator: ".")
+        guard parts.count >= 2, parts.count <= 4 else { return nil }
+        var nums: [Int] = []
+        for p in parts {
+            guard let n = Int(p), n >= 0 else { return nil }
+            nums.append(n)
+        }
+        return nums
+    }
+
+    static func isBehind(currentVersion: String, currentBuild: String, latestVersion: String, latestBuild: String) -> Bool {
+        if let cur = parseSemver(currentVersion), let lat = parseSemver(latestVersion) {
+            let count = max(cur.count, lat.count)
+            for i in 0..<count {
+                let cv = i < cur.count ? cur[i] : 0
+                let lv = i < lat.count ? lat[i] : 0
+                if cv != lv { return cv < lv }
+            }
+        }
+        if let cb = Int(currentBuild.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let lb = Int(latestBuild.trimmingCharacters(in: .whitespacesAndNewlines)),
+           cb > 0, lb > 0 {
+            return cb < lb
+        }
+        return false
+    }
+
+    private struct VersionAPIResponse: Decodable {
+        struct MacChannel: Decodable {
+            let version: String
+            let build: String
+        }
+        struct MacSection: Decodable {
+            let stable: MacChannel
+            let beta: MacChannel
+            let minRecommendedVersion: String?
+            let minRecommendedBuild: String?
+        }
+        let mac: MacSection
+    }
+
+    static func parseVersionResponse(
+        _ data: Data,
+        channel: String,
+        currentVersion: String,
+        currentBuild: String
+    ) -> ServerVersionInfo? {
+        guard let decoded = try? JSONDecoder().decode(VersionAPIResponse.self, from: data) else { return nil }
+        let isBeta = channel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "beta"
+        let target = isBeta ? decoded.mac.beta : decoded.mac.stable
+        guard isBehind(currentVersion: currentVersion, currentBuild: currentBuild, latestVersion: target.version, latestBuild: target.build) else {
+            return nil
+        }
+        let recommended: Bool
+        if let minVer = decoded.mac.minRecommendedVersion, let minBuild = decoded.mac.minRecommendedBuild {
+            recommended = isBehind(currentVersion: currentVersion, currentBuild: currentBuild, latestVersion: minVer, latestBuild: minBuild)
+        } else {
+            recommended = false
+        }
+        return ServerVersionInfo(version: target.version, build: target.build, recommended: recommended)
+    }
+}
 
 enum UpdateDeferralError: LocalizedError {
     case busy
@@ -45,13 +119,17 @@ enum RuntimeActivityMarker {
 /// recording, offline meeting transcription, or dictation is active. Postponed or staged silent installs run once idle
 /// (or on next quit/relaunch).
 @MainActor
-final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate, UNUserNotificationCenterDelegate {
+final class UpdateReminder: NSObject, ObservableObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate, UNUserNotificationCenterDelegate {
     static let notificationID = "sunday-voice-update-available"
     static let meetingNotificationPrefix = "sunday-voice-meeting-ready."
     private var meetingNotificationPermission: Task<Bool, Never>?
     var openMeetingForNotification: (String) -> Void = { _ in }
     static let lastLaunchedVersionKey = "lastLaunchedAppVersion"
     static let lastLaunchedBuildKey = "lastLaunchedAppBuild"
+    static let lastFloatingPromptVersionKey = "lastUpdateBannerPromptVersion"
+    static let lastFloatingPromptAtKey = "lastUpdateBannerPromptAt"
+    static let floatingBannerCooldown: TimeInterval = 24 * 3600
+    static let serverVersionCheckInterval: TimeInterval = 4 * 3600
     private let log = Logger(subsystem: "ca.sundayable.sunday-voice", category: "updates")
 
     /// Default system idle duration before silently installing a downloaded background update on a long-running menu-bar app.
@@ -67,18 +145,19 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         return 300
     }
 
-    /// Version offered by a scheduled check or staged for silent install (drives the menu item).
-    private(set) var availableVersion: String? { didSet { onChange?(availableVersion) } }
+    /// Version offered by a scheduled check, `/api/version`, or staged for silent install (drives the menu item & banners).
+    @Published private(set) var availableVersion: String? { didSet { if oldValue != availableVersion { onChange?(availableVersion) } } }
     /// Version whose Sparkle relaunch was postponed because a recording or transcription was active.
     private(set) var deferredRelaunchVersion: String?
     private var deferredInstallHandler: (() -> Void)?
     /// Version already downloaded in the background and staged to install silently on quit or once idle.
-    private(set) var stagedAutoInstallVersion: String?
+    @Published private(set) var stagedAutoInstallVersion: String?
     private var stagedInstallReply: ((SPUUserUpdateChoice) -> Void)?
     private var automaticDownloadInFlight = false
     private var reconnectingToInstaller = false
     private var resolvingStagedInstall = false
     private var idleInstallTimer: Timer?
+    private var serverCheckTimer: Timer?
 
     var onChange: ((String?) -> Void)?
     var reconnectToInstaller: () -> Void = {}
@@ -145,12 +224,101 @@ final class UpdateReminder: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverD
         return currentVersion != prevVersion ? currentVersion : nil
     }
 
-    static func whatsNewURL(version: String) -> URL {
-        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty, let url = URL(string: "https://github.com/Sundayable/sunday-voice-app/releases/tag/v\(trimmed)") {
+    static let defaultWebHome = URL(string: "https://voice.sundayable.com")!
+
+    static func whatsNewURL(
+        version: String,
+        languageCode: String = UILanguage.code,
+        webHome: URL? = AppIdentity.apiBaseURL
+    ) -> URL {
+        let base = webHome ?? defaultWebHome
+        let path = languageCode.lowercased().hasPrefix("ko") ? "/ko/updates" : "/updates"
+        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        components?.path = path
+        components?.query = nil
+        let raw = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = raw.hasPrefix("v") || raw.hasPrefix("V") ? String(raw.dropFirst()) : raw
+        let allowed = CharacterSet(charactersIn: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-")
+        if !stripped.isEmpty, stripped.unicodeScalars.allSatisfy({ allowed.contains($0) }) {
+            components?.fragment = "v\(stripped)"
+        } else {
+            components?.fragment = nil
+        }
+        if let url = components?.url {
             return url
         }
-        return URL(string: "https://github.com/Sundayable/sunday-voice-app/releases")!
+        return URL(string: path == "/ko/updates" ? "https://voice.sundayable.com/ko/updates" : "https://voice.sundayable.com/updates")!
+    }
+
+    // MARK: server-side version check & floating banner rate-limiting
+
+    static func shouldShowFloatingBanner(
+        for version: String,
+        now: Date = Date(),
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lastVersion = defaults.string(forKey: lastFloatingPromptVersionKey)
+        let lastAt = defaults.double(forKey: lastFloatingPromptAtKey)
+        if lastVersion != trimmed || lastAt <= 0 { return true }
+        return now.timeIntervalSince1970 - lastAt >= floatingBannerCooldown
+    }
+
+    static func recordFloatingBannerShown(
+        for version: String,
+        now: Date = Date(),
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(version.trimmingCharacters(in: .whitespacesAndNewlines), forKey: lastFloatingPromptVersionKey)
+        defaults.set(now.timeIntervalSince1970, forKey: lastFloatingPromptAtKey)
+    }
+
+    func dismissFloatingBanner(for version: String, now: Date = Date(), defaults: UserDefaults = .standard) {
+        Self.recordFloatingBannerShown(for: version, now: now, defaults: defaults)
+    }
+
+    func startPeriodicServerVersionChecks() {
+        serverCheckTimer?.invalidate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            Task { @MainActor in await self?.checkServerVersion() }
+        }
+        serverCheckTimer = Timer.scheduledTimer(withTimeInterval: Self.serverVersionCheckInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.checkServerVersion() }
+        }
+    }
+
+    func checkServerVersion(
+        currentVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        currentBuild: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+        channel: String = Prefs.updateChannel,
+        baseURL: URL? = AppIdentity.apiBaseURL
+    ) async {
+        guard !isBusy(), !currentVersion.isEmpty else { return }
+        let base = baseURL ?? Self.defaultWebHome
+        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        components?.path = "/api/version"
+        guard let url = components?.url else { return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.setValue("Sunday Voice/\(currentBuild.isEmpty ? currentVersion : currentBuild) (macOS)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return }
+            if let found = UpdateVersionCheck.parseVersionResponse(
+                data,
+                channel: channel,
+                currentVersion: currentVersion,
+                currentBuild: currentBuild
+            ) {
+                if stagedAutoInstallVersion == nil {
+                    availableVersion = found.version
+                }
+            } else if stagedAutoInstallVersion == nil, deferredRelaunchVersion == nil {
+                availableVersion = nil
+            }
+        } catch {
+            // Non-fatal: Sparkle continues its own scheduled checks.
+        }
     }
 
     // MARK: SPUUpdaterDelegate
