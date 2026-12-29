@@ -227,9 +227,10 @@ actor WhisperMeetingTranscriber: MeetingTranscribing {
         var plannedRegions: [PlannedRegion] = []
         for (trackIndex, track) in tracks.enumerated() {
             let trackSeconds = Double(track.samples.count) / rate
-            let planned = turnsByTrack[trackIndex].isEmpty
+            let rawPlanned = turnsByTrack[trackIndex].isEmpty
                 ? [MeetingSpeechRegions.Region(startSeconds: 0, endSeconds: trackSeconds, speaker: nil)]
                 : MeetingSpeechRegions.plan(turns: turnsByTrack[trackIndex], totalSeconds: trackSeconds)
+            let planned = MeetingSpeechRegions.snapBoundariesToPauses(rawPlanned, samples: track.samples, sampleRate: rate)
             let windows = planned.flatMap { MeetingSpeechRegions.windows(for: $0, samples: track.samples, sampleRate: rate) }
             for region in windows {
                 plannedRegions.append(PlannedRegion(id: plannedRegions.count, trackIndex: trackIndex, region: region))

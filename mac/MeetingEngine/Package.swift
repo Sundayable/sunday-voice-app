@@ -9,12 +9,12 @@ let package = Package(
         .executable(name: "meeting-engine-check", targets: ["MeetingEngineCheck"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/argmaxinc/argmax-oss-swift", revision: "9f99b5cb6a907730543823ad271b82532782a899"),
+        .package(path: "Vendor/argmax-oss-swift"),
     ],
     targets: [
         .target(name: "LocalMeetingEngine", dependencies: [.product(name: "WhisperKit", package: "argmax-oss-swift"),
                                                      .product(name: "SpeakerKit", package: "argmax-oss-swift")]),
         .executableTarget(name: "MeetingEngineCheck", dependencies: ["LocalMeetingEngine"]),
-        .testTarget(name: "LocalMeetingEngineTests", dependencies: ["LocalMeetingEngine"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "LocalMeetingEngineTests", dependencies: ["LocalMeetingEngine", .product(name: "WhisperKit", package: "argmax-oss-swift")], resources: [.copy("Fixtures")]),
     ]
 )
