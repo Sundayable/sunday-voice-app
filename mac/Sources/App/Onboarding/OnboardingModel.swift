@@ -97,6 +97,11 @@ final class OnboardingModel: ObservableObject {
     @Published var localModelDownloading = false
     @Published var localModelProgress: Double = 0
     @Published var localModelError: String?
+    @Published var cohereNanoReady = false
+    @Published var cohereDownloading: CohereModelVariant?
+    @Published var cohereDownloadProgress: Double = 0
+    @Published var cohereDownloadError: String?
+    @Published var localDictationEngine: LocalDictationEnginePreference = Prefs.localDictationEngine
     @Published var retryVisible: Set<Permission> = []
 
     /// Minimum free disk space required before downloading & preparing the ~660 MB Whisper model.
@@ -145,11 +150,70 @@ final class OnboardingModel: ObservableObject {
     func syncLocalModelState() {
         let ready = (meetings?.modelReady ?? false) || (engine.localTranscriber?.isReady ?? false)
         localModelReady = ready
+        cohereNanoReady = (meetings?.cohereNanoReady ?? false) || CohereModelStore().isAvailable(.nano8Bit)
         if let meetings {
-            localModelDownloading = meetings.phase == .preparing
+            localModelDownloading = meetings.phase == .preparing && meetings.activeCohereDownload == nil
             localModelProgress = meetings.setupProgress
+            cohereDownloading = meetings.activeCohereDownload
+            if meetings.activeCohereDownload != nil {
+                cohereDownloadProgress = meetings.setupProgress
+            }
         }
         if ready { localModelError = nil }
+        if cohereNanoReady && cohereDownloading == nil { cohereDownloadError = nil }
+    }
+
+    var isAppleSilicon: Bool { CohereMLXRuntime.isCurrentArchitectureSupported }
+
+    var activeLocalBackendID: String {
+        engine.localTranscriber?.backendID ?? WhisperLocalDictation.backendIdentifier
+    }
+
+    func updateLocalDictationEngine(_ preference: LocalDictationEnginePreference) {
+        let effective: LocalDictationEnginePreference = isAppleSilicon ? preference : .whisperKit
+        localDictationEngine = effective
+        Prefs.localDictationEngine = effective
+        if effectiveLocalDictation {
+            Task { await engine.localTranscriber?.prewarm() }
+        }
+        objectWillChange.send()
+    }
+
+    /// Explicit user-triggered download for Cohere Transcribe 2 (Nano 8-bit ~565 MB or 2B 8-bit ~2.57 GB).
+    /// Performs disk space preflight and SHA-256 checksum verification; never runs automatically.
+    func downloadCohereModel(_ variant: CohereModelVariant = .nano8Bit) {
+        guard cohereDownloading == nil, !localModelDownloading else { return }
+        cohereDownloadError = nil
+        guard isAppleSilicon else {
+            cohereDownloadError = CohereModelDownloadError.unsupportedArchitecture.errorDescription
+            return
+        }
+        if let bytes = diskSpaceProvider(), bytes < variant.minimumFreeDiskBytes {
+            cohereDownloadError = CohereModelDownloadError.insufficientDiskSpace(
+                availableBytes: bytes,
+                requiredBytes: variant.minimumFreeDiskBytes
+            ).errorDescription
+            return
+        }
+        guard let meetings else {
+            cohereDownloadError = L("ob.localModel.failed")
+            return
+        }
+        cohereDownloading = variant
+        cohereDownloadProgress = 0
+        Task {
+            await meetings.prepareCohereModel(variant: variant, presentPanel: false)
+            syncLocalModelState()
+            let installed = variant == .nano8Bit ? meetings.cohereNanoReady : meetings.cohere2BReady
+            if !installed {
+                cohereDownloadError = meetings.statusMessage.isEmpty ? L("ob.localModel.failed") : meetings.statusMessage
+            } else {
+                cohereDownloadError = nil
+                if variant == .nano8Bit && effectiveLocalDictation {
+                    Task { await engine.localTranscriber?.prewarm() }
+                }
+            }
+        }
     }
 
     static func availableDiskSpaceBytes(at url: URL? = nil) -> Int64? {
@@ -585,10 +649,12 @@ final class OnboardingModel: ObservableObject {
         captured = nil; capturedConfirmation = nil
     }
 
-    func saveTriggers() {
+    @discardableResult
+    func saveTriggers() -> [TriggerKind] {
         Prefs.triggers = triggers
-        engine.updateTriggers(Self.activeTriggers(from: triggers, proEntitled: isProEntitled))
+        let taken = engine.updateTriggers(Self.activeTriggers(from: triggers, proEntitled: isProEntitled))
         keyMessage = nil
+        return taken
     }
 
     // MARK: tidy clipboard keys (third card; one setting shared by onboarding and Settings › Keys)
@@ -1016,10 +1082,20 @@ enum Prefs {
         set { UserDefaults.standard.set(newValue, forKey: "useScreenContext") }
     }
 
-    /// Free Local Mode: transcribe dictation 100% locally via WhisperKit + personal replacements (zero cloud APIs).
+    /// Free Local Mode: transcribe dictation 100% locally via Cohere 2 Nano (Apple Silicon) or WhisperKit + personal replacements (zero cloud APIs).
     static var localDictationEnabled: Bool {
         get { UserDefaults.standard.object(forKey: "localDictationEnabled") as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "localDictationEnabled") }
+    }
+
+    /// Preferred Free Local Mode dictation engine (`automatic` uses Cohere 2 Nano on Apple Silicon when downloaded, WhisperKit fallback).
+    static var localDictationEngine: LocalDictationEnginePreference {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: "localDictationEngine"),
+                  let pref = LocalDictationEnginePreference(rawValue: raw) else { return .automatic }
+            return pref
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "localDictationEngine") }
     }
 
     /// Local opt-in flags for upcoming Pro features ("Notify me when ready").

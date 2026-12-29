@@ -20,3 +20,4 @@ watch/Config/*-Info.plist
 
 # SwiftPM local caches; lockfiles stay reviewable.
 **/.build/
+watch/Config/*.entitlements

@@ -54,6 +54,10 @@ enum HandsFreeSupport {
 enum HandsFreeShortcutInstaller {
     static let englishShortcutName = "Start Sunday Voice"
     static let koreanShortcutName = "Sunday Voice 받아쓰기 시작"
+    /// Pure-ASCII resource name inside the `.app` bundle so third-party zip extractors (e.g. Bandizip /
+    /// The Unarchiver) never corrupt `_CodeSignature/CodeResources` via CP949/NFD filename re-encoding.
+    /// `openOneClickInstaller` still copies it to `koreanShortcutName + ".shortcut"` before opening Shortcuts.
+    static let koreanBundledResourceName = "StartSundayVoice-ko"
     static let knownShortcutNames: [String] = [koreanShortcutName, englishShortcutName]
 
     static func preferredShortcutName(isKorean: Bool = UILanguage.isKorean) -> String {
@@ -62,9 +66,10 @@ enum HandsFreeShortcutInstaller {
 
     /// Locates the bundled Apple-signed `.shortcut` file inside the app bundle.
     static func bundledShortcutURL(isKorean: Bool = UILanguage.isKorean, bundle: Bundle = .main) -> URL? {
-        let preferred = preferredShortcutName(isKorean: isKorean)
-        let fallback = isKorean ? englishShortcutName : koreanShortcutName
-        for name in [preferred, fallback] {
+        let candidates = isKorean
+            ? [koreanBundledResourceName, koreanShortcutName, englishShortcutName]
+            : [englishShortcutName, koreanBundledResourceName, koreanShortcutName]
+        for name in candidates {
             if let url = bundle.url(forResource: name, withExtension: "shortcut") {
                 return url
             }

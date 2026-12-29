@@ -148,7 +148,11 @@ struct AnonymousStatsPayload: Codable, Equatable {
 
 @MainActor
 final class AnonymousStats {
-    static let shared = AnonymousStats()
+    static let shared: AnonymousStats = {
+        let stats = AnonymousStats()
+        stats.isEnabled = { AnonymousStats.isLiveTelemetryAllowed() && Prefs.anonymousStatsEnabled }
+        return stats
+    }()
 
     var baseURL: () -> URL? = { AppIdentity.apiBaseURL ?? URL(string: "https://voice.sundayable.com") }
     var isEnabled: () -> Bool = { Prefs.anonymousStatsEnabled }
@@ -166,6 +170,7 @@ final class AnonymousStats {
     var markD7Sent: () -> Void = { Prefs.anonymousStatsD7Sent = true }
     var now: () -> Date = { Date() }
     var sendRequest: (URLRequest) async throws -> Void = { request in
+        guard AnonymousStats.isLiveTelemetryAllowed() else { return }
         let session = URLSession(configuration: .ephemeral)
         _ = try await session.data(for: request)
     }
@@ -183,6 +188,21 @@ final class AnonymousStats {
 
     static func utcDay(_ date: Date = Date()) -> String {
         utcDayFormatter.string(from: date)
+    }
+
+    /// Prevents XCTest, Xcode Previews, and `.dev`/`.testrun`/`-qa` builds from sending live production telemetry.
+    nonisolated static func isLiveTelemetryAllowed(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        if environment["XCTestConfigurationFilePath"] != nil { return false }
+        if environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return false }
+        if let id = bundleID?.lowercased(), !id.isEmpty {
+            if id.hasSuffix(".dev") || id.contains(".testrun") || id.contains("-qa") || id.contains("-audit-") {
+                return false
+            }
+        }
+        return true
     }
 
     /// Coarse macOS version (`macOS 15.4`) — never includes build string, hostname, or device model.
@@ -233,12 +253,15 @@ final class AnonymousStats {
         if code.contains("hang") { return "hang" }
         if code.contains("no_speech") { return "no_speech" }
         if code.contains("too_short") { return "too_short" }
+        if code == "microphone_silent" { return "microphone_silent" }
         if code.contains("microphone") || code.contains("mic") { return "mic_denied" }
         if code.contains("accessibility") || code == "ax_missing" { return "ax_missing" }
         if code.contains("input_monitoring") { return "input_monitoring_missing" }
         if code.contains("permission") { return "permission_denied" }
         if code.contains("subscription") { return "subscription_required" }
+        if code.contains("rate_limited") || code.contains("429") { return "rate_limited" }
         if code.contains("quota") { return "quota_exceeded" }
+        if code.contains("stt_") || code.contains("transcription_failed") { return "stt_error" }
         if code.contains("local_empty") { return "local_empty_transcript" }
         if code.contains("interrupted") { return "interrupted_saved" }
         if code.contains("paste") { return "paste_failed" }
@@ -285,10 +308,12 @@ final class AnonymousStats {
     func recordError(_ rawCode: String?, localMode: Bool) {
         guard isEnabled() else { return }
         ensureFirstSeenDay()
+        let code = Self.coarseErrorCode(rawCode)
         send(
             localMode: localMode,
             dictationCount: nil,
-            errorCode: Self.coarseErrorCode(rawCode),
+            // The anonymous endpoint has a fixed allowlist. Diagnostics keep the precise code.
+            errorCode: code == "microphone_silent" ? "client_error" : code,
             onboardingStep: nil,
             firstLaunch: nil,
             firstDictation: nil,
@@ -404,6 +429,101 @@ final class AnonymousStats {
     }
 }
 
+/// Pure, deterministic state machine for the main-thread hang watchdog.
+/// Distinguishes real main-thread stalls from macOS App Nap, timer coalescing, Dark Wake, or
+/// system suspend gaps by requiring consecutive on-cadence ticks to observe the same actively
+/// in-flight ping unanswered for at least `hangThresholdSeconds`.
+struct MainThreadHangWatchdogState: Sendable {
+    enum Action: Equatable, Sendable {
+        case noop
+        case sendPing(UInt64)
+        case reportHang
+    }
+
+    let hangThresholdSeconds: TimeInterval
+    let maxTickGapSeconds: TimeInterval
+    let requiredConsecutiveTicks: Int
+
+    private(set) var isPaused = false
+    private(set) var reportedHangThisSession = false
+    private var lastTickUptime: TimeInterval
+    private var pendingPingID: UInt64?
+    private var pendingPingSentAt: TimeInterval?
+    private var nextPingID: UInt64 = 1
+    private var consecutiveUnansweredTicks = 0
+
+    init(
+        startUptime: TimeInterval,
+        hangThresholdSeconds: TimeInterval = 9.0,
+        maxTickGapSeconds: TimeInterval = 4.5,
+        requiredConsecutiveTicks: Int = 4
+    ) {
+        self.lastTickUptime = startUptime
+        self.hangThresholdSeconds = hangThresholdSeconds
+        self.maxTickGapSeconds = maxTickGapSeconds
+        self.requiredConsecutiveTicks = requiredConsecutiveTicks
+    }
+
+    mutating func setPaused(_ paused: Bool, at now: TimeInterval) {
+        isPaused = paused
+        lastTickUptime = now
+        pendingPingID = nil
+        pendingPingSentAt = nil
+        consecutiveUnansweredTicks = 0
+    }
+
+    mutating func receivePong(pingID: UInt64) {
+        guard pendingPingID == pingID else { return }
+        pendingPingID = nil
+        pendingPingSentAt = nil
+        consecutiveUnansweredTicks = 0
+    }
+
+    mutating func tick(at now: TimeInterval) -> Action {
+        let delta = now - lastTickUptime
+        lastTickUptime = now
+
+        guard !isPaused else {
+            pendingPingID = nil
+            pendingPingSentAt = nil
+            consecutiveUnansweredTicks = 0
+            return .noop
+        }
+
+        // A negative delta (clock anomaly) or oversized gap (> maxTickGapSeconds) means the timer
+        // itself was delayed by App Nap, timer coalescing, Dark Wake, or system suspend.
+        // Never treat process/timer suspension as a main-thread hang; start a fresh probe instead.
+        if delta < 0 || delta > maxTickGapSeconds {
+            pendingPingID = nil
+            pendingPingSentAt = nil
+            consecutiveUnansweredTicks = 0
+            return beginPing(at: now)
+        }
+
+        guard let sentAt = pendingPingSentAt else {
+            return beginPing(at: now)
+        }
+
+        consecutiveUnansweredTicks += 1
+        if !reportedHangThisSession,
+           consecutiveUnansweredTicks >= requiredConsecutiveTicks,
+           (now - sentAt) >= hangThresholdSeconds {
+            reportedHangThisSession = true
+            return .reportHang
+        }
+        return .noop
+    }
+
+    private mutating func beginPing(at now: TimeInterval) -> Action {
+        let id = nextPingID
+        nextPingID &+= 1
+        pendingPingID = id
+        pendingPingSentAt = now
+        consecutiveUnansweredTicks = 0
+        return .sendPing(id)
+    }
+}
+
 /// Captures anonymous coarse crash/hang signals via MetricKit + local .ips timestamps + a lightweight main-thread watchdog.
 /// Respects `Prefs.anonymousStatsEnabled` strictly and never sends stack traces, paths, or user content.
 final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
@@ -413,14 +533,13 @@ final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
     private var localModeProvider: @MainActor () -> Bool = { true }
     private var watchdogTimer: DispatchSourceTimer?
     private let watchdogQueue = DispatchQueue(label: "SundayVoice.hang-watchdog", qos: .utility)
-    private var isSystemSleeping = false
-    private var reportedHangThisSession = false
-    private var lastPongUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private let watchdogLock = NSLock()
+    private var watchdogState = MainThreadHangWatchdogState(startUptime: ProcessInfo.processInfo.systemUptime)
     private var sleepObservers: [NSObjectProtocol] = []
 
     @MainActor
     func start(localModeProvider: @escaping @MainActor () -> Bool) {
-        guard !started else { return }
+        guard !started, AnonymousStats.isLiveTelemetryAllowed() else { return }
         started = true
         self.localModeProvider = localModeProvider
         MXMetricManager.shared.add(self)
@@ -428,44 +547,154 @@ final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
         Task { await checkRecentCrashFiles() }
     }
 
+    private func withWatchdogState<T>(_ body: (inout MainThreadHangWatchdogState) -> T) -> T {
+        watchdogLock.lock()
+        defer { watchdogLock.unlock() }
+        return body(&watchdogState)
+    }
+
     @MainActor
     private func startWatchdog() {
+        withWatchdogState { state in
+            state = MainThreadHangWatchdogState(startUptime: ProcessInfo.processInfo.systemUptime)
+        }
         let nc = NSWorkspace.shared.notificationCenter
         sleepObservers.append(nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
-            self?.watchdogQueue.async { self?.isSystemSleeping = true }
+            self?.withWatchdogState { $0.setPaused(true, at: ProcessInfo.processInfo.systemUptime) }
         })
         sleepObservers.append(nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
-            self?.watchdogQueue.async {
-                self?.isSystemSleeping = false
-                self?.lastPongUptime = ProcessInfo.processInfo.systemUptime
-            }
+            self?.withWatchdogState { $0.setPaused(false, at: ProcessInfo.processInfo.systemUptime) }
         })
         let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
-        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(500))
         timer.setEventHandler { [weak self] in
-            guard let self, !self.isSystemSleeping else { return }
+            guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            if !self.reportedHangThisSession && (now - self.lastPongUptime) > 9.0 {
-                self.reportedHangThisSession = true
+            let action = self.withWatchdogState { $0.tick(at: now) }
+            switch action {
+            case .noop:
+                break
+            case .sendPing(let pingID):
+                DispatchQueue.main.async { [weak self] in
+                    self?.withWatchdogState { $0.receivePong(pingID: pingID) }
+                }
+            case .reportHang:
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastWatchdogHangDefaultsKey)
                 Task { @MainActor in
                     AnonymousStats.shared.recordError("hang", localMode: self.localModeProvider())
                 }
-            }
-            Task { @MainActor in
-                let pong = ProcessInfo.processInfo.systemUptime
-                self.watchdogQueue.async { self.lastPongUptime = pong }
             }
         }
         timer.resume()
         watchdogTimer = timer
     }
 
+    nonisolated static let lastIPSCrashDefaultsKey = "anonymousStatsLastIPSCrashAt"
+    nonisolated static let lastWatchdogHangDefaultsKey = "anonymousStatsLastWatchdogHangAt"
+
+    /// Prevents double-counting the same crash when both local `.ips` scan (immediate on next launch)
+    /// and MetricKit (~24h delayed batch) observe a crash within the same diagnostic window.
+    nonisolated static func shouldReportMetricKitCrash(
+        payloadStart: Date,
+        payloadEnd: Date,
+        lastIPSReportedAt: TimeInterval?,
+        graceSeconds: TimeInterval = 300
+    ) -> Bool {
+        guard let reported = lastIPSReportedAt else { return true }
+        let start = payloadStart.timeIntervalSince1970 - graceSeconds
+        let end = payloadEnd.timeIntervalSince1970 + graceSeconds
+        return !(reported >= start && reported <= end)
+    }
+
+    /// Prevents 24h-delayed MetricKit payloads from an earlier app version/build from being
+    /// attributed to a newly installed version after an auto-update.
+    nonisolated static func matchesCurrentAppBuild(
+        diagnosticVersion: String?,
+        diagnosticBuild: String?,
+        currentVersion: String?,
+        currentBuild: String?
+    ) -> Bool {
+        let diagBuild = diagnosticBuild?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let curBuild = currentBuild?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !diagBuild.isEmpty && !curBuild.isEmpty {
+            return diagBuild == curBuild
+        }
+        let diagVer = diagnosticVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let curVer = currentVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !diagVer.isEmpty && !curVer.isEmpty {
+            return diagVer == curVer
+        }
+        return true
+    }
+
+    /// Filters MetricKit hang diagnostics so brief micro-hitches (<5s), stale-version payloads,
+    /// and hangs already reported by the in-process watchdog do not trigger false release holds.
+    nonisolated static func shouldReportMetricKitHang(
+        hangDurationSeconds: Double,
+        payloadStart: Date,
+        payloadEnd: Date,
+        lastWatchdogHangAt: TimeInterval?,
+        diagnosticVersion: String?,
+        diagnosticBuild: String?,
+        currentVersion: String?,
+        currentBuild: String?,
+        minimumHangSeconds: Double = 5.0,
+        graceSeconds: TimeInterval = 300
+    ) -> Bool {
+        guard hangDurationSeconds.isFinite, hangDurationSeconds >= minimumHangSeconds else { return false }
+        guard matchesCurrentAppBuild(
+            diagnosticVersion: diagnosticVersion,
+            diagnosticBuild: diagnosticBuild,
+            currentVersion: currentVersion,
+            currentBuild: currentBuild
+        ) else { return false }
+        return shouldReportMetricKitCrash(
+            payloadStart: payloadStart,
+            payloadEnd: payloadEnd,
+            lastIPSReportedAt: lastWatchdogHangAt,
+            graceSeconds: graceSeconds
+        )
+    }
+
     nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        let lastIPSCrash = UserDefaults.standard.object(forKey: Self.lastIPSCrashDefaultsKey) as? Double
+        let lastWatchdogHang = UserDefaults.standard.object(forKey: Self.lastWatchdogHangDefaultsKey) as? Double
+        let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        let currentBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
         var hasCrash = false
         var hasHang = false
         for payload in payloads {
-            if let crashes = payload.crashDiagnostics, !crashes.isEmpty { hasCrash = true }
-            if let hangs = payload.hangDiagnostics, !hangs.isEmpty { hasHang = true }
+            if let crashes = payload.crashDiagnostics,
+               crashes.contains(where: {
+                   Self.matchesCurrentAppBuild(
+                       diagnosticVersion: $0.applicationVersion,
+                       diagnosticBuild: $0.metaData.applicationBuildVersion,
+                       currentVersion: currentVersion,
+                       currentBuild: currentBuild
+                   )
+               }),
+               Self.shouldReportMetricKitCrash(
+                   payloadStart: payload.timeStampBegin,
+                   payloadEnd: payload.timeStampEnd,
+                   lastIPSReportedAt: lastIPSCrash
+               ) {
+                hasCrash = true
+            }
+            if let hangs = payload.hangDiagnostics,
+               hangs.contains(where: {
+                   Self.shouldReportMetricKitHang(
+                       hangDurationSeconds: $0.hangDuration.converted(to: .seconds).value,
+                       payloadStart: payload.timeStampBegin,
+                       payloadEnd: payload.timeStampEnd,
+                       lastWatchdogHangAt: lastWatchdogHang,
+                       diagnosticVersion: $0.applicationVersion,
+                       diagnosticBuild: $0.metaData.applicationBuildVersion,
+                       currentVersion: currentVersion,
+                       currentBuild: currentBuild
+                   )
+               }) {
+                hasHang = true
+            }
         }
         guard hasCrash || hasHang else { return }
         Task { @MainActor in
@@ -503,6 +732,7 @@ final class AnonymousHealthMonitor: NSObject, MXMetricManagerSubscriber {
             found = true
         }
         if found {
+            UserDefaults.standard.set(latest, forKey: Self.lastIPSCrashDefaultsKey)
             AnonymousStats.shared.recordError("crash", localMode: localModeProvider())
         }
         try? String(latest).write(to: marker, atomically: true, encoding: .utf8)

@@ -117,7 +117,7 @@ private struct PermissionCoachCard: View {
                 step(2, L("ob.coach.switch"), done: model.stage == .done)
             }
             if model.stage == .done {
-                Text(verbatim: model.fnKey ? L("keys.fn.fixed") : L("ob.coach.done")).font(Theme.text(12, medium: true)).foregroundStyle(Theme.approval)
+                Text(verbatim: model.fnKey ? L("keys.fn.fixed") : L("ob.coach.done")).font(Theme.text(12, medium: true)).foregroundStyle(Theme.state(scheme))
             } else if !model.fnKey {
                 // If macOS did not list the app, the user adds it with the + button; show them the file to pick.
                 Button(L("ob.coach.missing")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
@@ -135,7 +135,7 @@ private struct PermissionCoachCard: View {
     private func step(_ number: Int, _ text: String, done: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             ZStack {
-                Circle().fill(done ? Theme.approval : Theme.rule(scheme)).frame(width: 18, height: 18)
+                Circle().fill(done ? Theme.state(scheme) : Theme.rule(scheme)).frame(width: 18, height: 18)
                 if done { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.onStructure(scheme)) }
                 else { Text(verbatim: "\(number)").font(Theme.label(10)) }
             }

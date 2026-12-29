@@ -12,10 +12,19 @@ struct MeetingEngineCheck {
             guard let index = arguments.firstIndex(of: key), index + 1 < arguments.count else { return nil }
             return arguments[index + 1]
         }
+        let engineArg = value("--engine") ?? "whisper"
+        let preference: MeetingEnginePreference
+        switch engineArg {
+        case "cohere-nano": preference = .cohereNano
+        case "cohere-2b": preference = .cohereNanoAnd2B
+        default: preference = .whisperKit
+        }
         let service = LocalMeetingService(
             transcriptDirectory: value("--output-directory").map { URL(fileURLWithPath: $0, isDirectory: true) },
             modelDirectory: value("--model-directory").map { URL(fileURLWithPath: $0, isDirectory: true) },
-            workDirectory: value("--work-directory").map { URL(fileURLWithPath: $0, isDirectory: true) })
+            workDirectory: value("--work-directory").map { URL(fileURLWithPath: $0, isDirectory: true) },
+            cohereModelDirectory: value("--cohere-directory").map { URL(fileURLWithPath: $0, isDirectory: true) },
+            enginePreference: preference)
         service.keepsAudio = arguments.contains("--keep-audio")
         do {
             if arguments.contains("--prepare") {

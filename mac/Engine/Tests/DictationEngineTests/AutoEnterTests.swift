@@ -215,6 +215,9 @@ final class AutoEnterTests: XCTestCase {
 
 private final class MockAutoEnterMic: EngineMicrophone {
     var onFailure: ((String) -> Void)?
+    var onDigitalSilenceRestart: (() -> Void)?
+    var lastStreamWasDigitalSilence = false
+    func forceColdRestart() {}
     var level: Float = 0
     func prepare() {}
     func warm(keepAlive: Double) {}
