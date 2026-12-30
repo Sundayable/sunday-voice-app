@@ -24,6 +24,7 @@ struct FailureCode: Error, Equatable, Sendable, CustomStringConvertible {
     var description: String { code }
 
     static let noSpeech = FailureCode("no_speech")
+    static let microphoneSilent = FailureCode("microphone_silent")
     static let tooShort = FailureCode("recording_too_short")
     static let connectionLost = FailureCode("connection_lost")
     static let transcriptionFailed = FailureCode("transcription_failed")
@@ -40,6 +41,7 @@ struct FailureCode: Error, Equatable, Sendable, CustomStringConvertible {
     var engineError: EngineError {
         switch code {
         case "no_speech": return .noSpeech
+        case "microphone_silent": return .microphoneSilent
         case "recording_too_short": return .tooShort
         case "not_signed_in", "token_expired", "unauthorized": return .notSignedIn
         case "quota_exceeded": return .quotaExceeded

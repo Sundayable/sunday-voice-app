@@ -79,4 +79,80 @@ enum MeetingSpeechRegions {
         pieces.append(Region(startSeconds: start, endSeconds: region.endSeconds, speaker: region.speaker))
         return pieces
     }
+
+    /// Refines adjacent speaker-turn boundaries by snapping them to the longest clear inter-turn
+    /// silence pause (>= 0.55 s) within [-2.2 s, +1.0 s] of the diarizer's cut. Pyannote segmenters
+    /// can lag speaker switches by 0.8-1.8 s across language changes (e.g. KO -> EN), slicing the
+    /// incoming speaker's opening phrase onto the prior speaker's region; snapping to the true
+    /// silence gap keeps each turn intact on the right speaker without losing opening words.
+    static func snapBoundariesToPauses(
+        _ regions: [Region],
+        samples: [Float],
+        sampleRate: Double,
+        lookbackSeconds: Double = 2.2,
+        lookaheadSeconds: Double = 1.0,
+        minPauseSeconds: Double = 0.55,
+        silenceRMSThreshold: Float = 0.008
+    ) -> [Region] {
+        guard regions.count >= 2, !samples.isEmpty, sampleRate > 0 else { return regions }
+        var refined = regions
+        let step = max(1, Int(0.05 * sampleRate)) // 50 ms RMS frames
+        let minPauseFrames = max(1, Int((minPauseSeconds / 0.05).rounded()))
+
+        for idx in 0..<(refined.count - 1) {
+            let prev = refined[idx]
+            let next = refined[idx + 1]
+            // Only snap adjacent speaker boundaries (no large natural gap already separating them).
+            guard abs(next.startSeconds - prev.endSeconds) <= 0.25 else { continue }
+            let boundary = (prev.endSeconds + next.startSeconds) / 2.0
+            let minBound = prev.startSeconds + 0.5
+            let maxBound = next.endSeconds - 0.5
+            guard maxBound > minBound else { continue }
+
+            let searchStart = max(minBound, boundary - lookbackSeconds)
+            let searchEnd = min(maxBound, boundary + lookaheadSeconds)
+            let startSample = max(0, min(samples.count, Int(searchStart * sampleRate)))
+            let endSample = max(startSample, min(samples.count, Int(searchEnd * sampleRate)))
+            guard endSample - startSample >= step * minPauseFrames else { continue }
+
+            var bestRunFrames = 0
+            var bestRunMidSample = -1
+            var runStart = -1
+            var runFrames = 0
+            var pos = startSample
+            while pos + step <= endSample {
+                var sumSq: Float = 0
+                for j in pos..<(pos + step) {
+                    let s = samples[j]
+                    sumSq += s * s
+                }
+                let rms = sqrt(sumSq / Float(step))
+                if rms < silenceRMSThreshold {
+                    if runStart < 0 { runStart = pos; runFrames = 0 }
+                    runFrames += 1
+                } else if runStart >= 0 {
+                    if runFrames >= minPauseFrames && runFrames > bestRunFrames {
+                        bestRunFrames = runFrames
+                        bestRunMidSample = runStart + (runFrames * step) / 2
+                    }
+                    runStart = -1
+                    runFrames = 0
+                }
+                pos += step
+            }
+            if runStart >= 0 && runFrames >= minPauseFrames && runFrames > bestRunFrames {
+                bestRunFrames = runFrames
+                bestRunMidSample = runStart + (runFrames * step) / 2
+            }
+
+            if bestRunMidSample >= 0 {
+                let snapped = Double(bestRunMidSample) / sampleRate
+                if snapped > minBound && snapped < maxBound {
+                    refined[idx] = Region(startSeconds: prev.startSeconds, endSeconds: snapped, speaker: prev.speaker)
+                    refined[idx + 1] = Region(startSeconds: snapped, endSeconds: next.endSeconds, speaker: next.speaker)
+                }
+            }
+        }
+        return refined
+    }
 }

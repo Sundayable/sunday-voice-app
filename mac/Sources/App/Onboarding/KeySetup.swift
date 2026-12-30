@@ -124,6 +124,7 @@ extension OnboardingModel {
         if let key = TidyShortcut(trigger: trigger), tidyKeys.contains(key) {
             keyMessage = L("ob.keys.usedForTidy", Self.describe(trigger)); return
         }
+        let previous = triggers
         if let clash = triggers.first(where: { $0.inputKey == trigger.inputKey }) {
             if clash.mode == mode {
                 if let replacing, replacing.inputKey == trigger.inputKey {
@@ -150,7 +151,15 @@ extension OnboardingModel {
             triggers.append(trigger)
         }
         pendingMove = nil
-        saveTriggers()
+        let taken = saveTriggers()
+        if taken.contains(where: { $0.inputKey == trigger.inputKey }) {
+            triggers = previous
+            _ = saveTriggers()
+            captured = nil
+            capturedConfirmation = nil
+            keyMessage = L("keys.takenByApp")
+            return
+        }
         let name = Self.describe(trigger)
         captured = name
         capturedConfirmation = L("keys.capture.confirmedHold", name)

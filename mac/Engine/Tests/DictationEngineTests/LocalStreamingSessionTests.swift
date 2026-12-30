@@ -84,15 +84,39 @@ final class LocalStreamingSessionTests: XCTestCase {
         let totalCalls = await spy.callCount
         XCTAssertEqual(totalCalls, 2)
     }
+
+    @MainActor
+    func testCohereBackendPlugsIntoLocalStreamingChunkerAndPreservesOrder() async throws {
+        let cohereSpy = RecordingChunkTranscriber(
+            id: "cohere-transcribe-2.0-nano-8bit",
+            outputs: ["첫 번째 청크입니다.", "Sounds good, let's ship it."]
+        )
+        XCTAssertEqual(cohereSpy.backendID, "cohere-transcribe-2.0-nano-8bit")
+        let session = LocalStreamingSession(
+            transcriber: cohereSpy,
+            mode: .bilingual,
+            chunker: LocalStreamingChunker(minChunkSeconds: 2.0, maxChunkSeconds: 5.0, pauseQuietSeconds: 0.2),
+            promptTermsProvider: { [] }
+        )
+        session.append(makePCM(seconds: 2.0, amplitude: 3000))
+        session.append(makePCM(seconds: 0.25, amplitude: 0))
+        session.append(makePCM(seconds: 1.5, amplitude: 3000))
+        session.seal()
+        let text = try await session.finish()
+        XCTAssertEqual(text, "첫 번째 청크입니다. Sounds good, let's ship it.")
+    }
 }
 
 private actor RecordingChunkTranscriber: LocalDictationTranscriber {
-    nonisolated var backendID: String { "test-stream" }
+    nonisolated let backendID: String
     nonisolated var isReady: Bool { true }
     private var outputs: [String]
     private(set) var callCount = 0
 
-    init(outputs: [String]) { self.outputs = outputs }
+    init(id: String = "test-stream", outputs: [String]) {
+        self.backendID = id
+        self.outputs = outputs
+    }
 
     func transcribe(pcm24kMono: Data, mode: DictationMode, promptTerms: [String]) async throws -> String {
         callCount += 1

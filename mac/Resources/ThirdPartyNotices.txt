@@ -1,6 +1,6 @@
 WhisperKit / Argmax OSS Swift
 https://github.com/argmaxinc/argmax-oss-swift
-Pinned revision: 9f99b5cb6a907730543823ad271b82532782a899
+Base revision (local Intel decoder patch): 9f99b5cb6a907730543823ad271b82532782a899
 
 MIT License
 
@@ -43,6 +43,20 @@ Attribution: speaker segmentation and the speaker-diarization pipeline design by
 speaker embedding by the WeSpeaker project (https://github.com/wenet-e2e/wespeaker);
 VBx clustering by Brno University of Technology (BUT Speech@FIT);
 Core ML conversion by Argmax, Inc. The models are used unmodified.
+
+Cohere Transcribe 2 & Cohere Transcribe 2 Nano (MLX 8-bit)
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+https://huggingface.co/mlx-community/cohere-transcribe-2.0-nano-8bit
+https://huggingface.co/mlx-community/cohere-transcribe-2.0-8bit
+License: Apache License, Version 2.0 (see Apache 2.0 license text below).
+Copyright Cohere Inc.
+
+MLX Swift
+https://github.com/ml-explore/mlx-swift
+Pinned release: 0.31.4
+License: MIT License. Copyright © 2024 Apple Inc.
+Architecture reference adapted from mlx-audio (MIT License, https://github.com/Blaizzy/mlx-audio).
 
 ==============================================================================
 

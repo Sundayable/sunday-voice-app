@@ -33,15 +33,21 @@ internal sealed class VoiceTray : ApplicationContext
     private volatile bool cohereDisabledForSession;
     private readonly System.Windows.Forms.Timer duration = new() { Interval = Audio.MaxSeconds * 1000 };
     private readonly System.Windows.Forms.Timer retentionTimer = new() { Interval = 6 * 3600 * 1000 };
+    private readonly System.Windows.Forms.Timer updateCheckTimer = new() { Interval = (int)UpdateChecker.CheckInterval.TotalMilliseconds };
     private readonly System.Threading.Timer hangWatchdog;
     private readonly List<string> breadcrumbs = [];
     private readonly HashSet<string> recordedSteps = [];
     private readonly HangWatchdogTracker hangTracker = new(NowSeconds());
     private LocalStreamingSession? streaming;
+    private CancellationTokenSource? dictationCancel;
     private SettingsWindow? settingsWindow;
     private Onboarding? onboarding;
     private FeedbackDialog? feedbackDialog;
     private CancellationTokenSource? signIn;
+    private UpdateManifest? availableUpdate;
+    private string? lastBalloonVersion;
+    private DateTimeOffset? lastBalloonAt;
+    private bool updateBalloonActive;
     private Microphone? microphone;
     private Native.Target target;
     private VoiceAction currentAction;
@@ -54,8 +60,14 @@ internal sealed class VoiceTray : ApplicationContext
     internal Account? Account { get; private set; }
     internal string? LastText { get; private set; }
     internal int? ModelPercent { get; private set; }
+    internal string? AvailableUpdateVersion => availableUpdate?.Version;
+    internal string? AvailableUpdateWhatsNewUrl => availableUpdate?.WhatsNewUrl;
+    internal bool UpdateDownloading { get; private set; }
+    internal int? UpdateDownloadPercent { get; private set; }
+    internal string? PendingInstallerPath { get; private set; }
     internal event Action? Changed;
     internal event Action<int?>? ModelProgress;
+    internal event Action<int?>? UpdateProgress;
     internal event Action<string, bool>? Notice;
     internal event Action? Tested;
 
@@ -65,6 +77,8 @@ internal sealed class VoiceTray : ApplicationContext
         SetLanguage(Settings.Language);
         invoker.CreateControl();
         _ = invoker.Handle;
+        api.DefaultRequestHeaders.UserAgent.TryParseAdd(UpdateChecker.BuildUserAgent(Settings.VersionText));
+        downloads.DefaultRequestHeaders.UserAgent.TryParseAdd(UpdateChecker.BuildUserAgent(Settings.VersionText));
         cloud = new(api);
         local = new(downloads);
         turbo = new(downloads, LocalModel.Turbo);
@@ -74,6 +88,13 @@ internal sealed class VoiceTray : ApplicationContext
         tray.ContextMenuStrip = new ContextMenuStrip { Renderer = new BrandRenderer(), ShowImageMargin = false, Font = Theme.Body(10f) };
         tray.ContextMenuStrip.Opening += (_, e) => { BuildMenu(); e.Cancel = false; };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
+        tray.BalloonTipClicked += (_, _) =>
+        {
+            if (!updateBalloonActive) return;
+            updateBalloonActive = false;
+            OpenSettings(0);
+        };
+        tray.BalloonTipClosed += (_, _) => updateBalloonActive = false;
         UpdateTooltip();
         duration.Tick += (_, _) => StopRecording();
         try
@@ -104,6 +125,8 @@ internal sealed class VoiceTray : ApplicationContext
         CheckPendingCrashMarker();
         retentionTimer.Tick += (_, _) => RecordRetentionIfNeeded();
         retentionTimer.Start();
+        updateCheckTimer.Tick += (_, _) => _ = CheckUpdatesSilentlyAsync();
+        updateCheckTimer.Start();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         hangWatchdog = new System.Threading.Timer(_ => CheckUiResponsiveness(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         Prewarm();
@@ -118,6 +141,13 @@ internal sealed class VoiceTray : ApplicationContext
                 if (showDiagNotice) tray.ShowBalloonTip(7000, "Sunday Voice", Get("hud.diagnosticsNotice"), ToolTipIcon.Info);
             }
             if (cloud.HasSession) await RefreshAsync();
+            _ = Task.Run(async () =>
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(5), closing.Token); }
+                catch (OperationCanceledException) { return; }
+                if (!closing.IsCancellationRequested && !invoker.IsDisposed && invoker.IsHandleCreated)
+                    invoker.BeginInvoke(() => _ = CheckUpdatesSilentlyAsync());
+            });
         });
     }
 
@@ -371,6 +401,7 @@ internal sealed class VoiceTray : ApplicationContext
         Settings.UpdateChannel = beta ? "beta" : "stable";
         Save();
         Changed?.Invoke();
+        _ = CheckUpdatesSilentlyAsync();
     }
 
     internal void OpenFeedback()
@@ -623,23 +654,163 @@ internal sealed class VoiceTray : ApplicationContext
         catch (Exception error) when (IsRecoverable(error)) { return false; }
     }
 
-    /// Returns the message to show. Offers to open the install page when a newer build exists on the active channel.
+    /// Checks `/api/version` (with fallback to the legacy JSON feed) without blocking dictation or popping modals.
+    internal async Task<UpdateManifest?> CheckUpdatesSilentlyAsync()
+    {
+        if (closing.IsCancellationRequested || busy || UpdateDownloading) return availableUpdate;
+        try
+        {
+            var found = await FetchUpdateManifestAsync(closing.Token);
+            bool changed = !Equals(availableUpdate?.Version, found?.Version);
+            availableUpdate = found;
+            if (changed) Changed?.Invoke();
+            if (found is not null && Settings.OnboardingDone && !busy)
+            {
+                bool settingsOpen = settingsWindow is { IsDisposed: false, Visible: true };
+                var now = DateTimeOffset.UtcNow;
+                if (!settingsOpen && UpdateChecker.ShouldShowBalloon(found.Version, lastBalloonVersion, lastBalloonAt, now))
+                {
+                    lastBalloonVersion = found.Version;
+                    lastBalloonAt = now;
+                    updateBalloonActive = true;
+                    tray.ShowBalloonTip(
+                        7000,
+                        Format("update.balloon.title", found.Version),
+                        Get("update.balloon.body"),
+                        ToolTipIcon.Info);
+                }
+            }
+            return found;
+        }
+        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception)
+        {
+            return availableUpdate;
+        }
+    }
+
+    private async Task<UpdateManifest?> FetchUpdateManifestAsync(CancellationToken cancellation)
+    {
+        string channel = Settings.NormalizedChannel;
+        try
+        {
+            using var resp = await api.GetAsync("/api/version", cancellation);
+            if (resp.IsSuccessStatusCode)
+            {
+                string json = await resp.Content.ReadAsStringAsync(cancellation);
+                return UpdateChecker.ParseVersionApiResponse(json, channel, Korean, Settings.Version);
+            }
+        }
+        catch (Exception error) when (IsRecoverable(error))
+        {
+            // Fall through to legacy static manifest.
+        }
+
+        string feedPath = channel == "beta" ? "/windows-beta-channel.json" : "/windows-beta.json";
+        using var legacyResp = await api.GetAsync(feedPath, cancellation);
+        if (!legacyResp.IsSuccessStatusCode) throw new ServiceError(legacyResp.StatusCode);
+        string legacyJson = await legacyResp.Content.ReadAsStringAsync(cancellation);
+        return UpdateChecker.ParseLegacyFeedResponse(legacyJson, channel, Korean, Settings.Version);
+    }
+
+    /// One-click update: downloads and SHA-256 verifies the official installer, then hands off cleanly on exit.
+    /// Falls back to the official install page in the browser if downloading fails. Never interrupts dictation.
+    internal async Task StartUpdateAsync()
+    {
+        if (busy || UpdateDownloading || closing.IsCancellationRequested) return;
+        var manifest = availableUpdate ?? await CheckUpdatesSilentlyAsync();
+        if (manifest is null) return;
+        if (!UpdateChecker.IsSafeUpdateUrl(manifest.DownloadUrl))
+        {
+            Cloud.OpenBrowser(manifest.InstallPageUrl);
+            return;
+        }
+
+        UpdateDownloading = true;
+        UpdateDownloadPercent = 0;
+        Changed?.Invoke();
+        UpdateProgress?.Invoke(0);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "SundayVoice-Update");
+        string fileName = $"SundayVoice-Windows-{manifest.Version}-x64-Setup.exe";
+        string tempFile = Path.Combine(tempDir, fileName + ".part");
+        string finalFile = Path.Combine(tempDir, fileName);
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(15));
+            using var response = await downloads.GetAsync(manifest.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (!response.IsSuccessStatusCode) throw new ServiceError(response.StatusCode);
+            long? totalBytes = response.Content.Headers.ContentLength;
+            await using (var source = await response.Content.ReadAsStreamAsync(timeout.Token))
+            await using (var destination = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                byte[] buffer = new byte[81920];
+                long downloaded = 0;
+                int lastPercent = 0;
+                int read;
+                while ((read = await source.ReadAsync(buffer, timeout.Token)) > 0)
+                {
+                    await destination.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
+                    downloaded += read;
+                    if (totalBytes is > 0)
+                    {
+                        int pct = (int)Math.Clamp(downloaded * 100 / totalBytes.Value, 0, 99);
+                        if (pct != lastPercent)
+                        {
+                            lastPercent = pct;
+                            UpdateDownloadPercent = pct;
+                            UpdateProgress?.Invoke(pct);
+                        }
+                    }
+                }
+            }
+            if (!UpdateChecker.VerifySha256(tempFile, manifest.Sha256))
+            {
+                throw new InvalidDataException("Installer SHA-256 verification failed.");
+            }
+            File.Move(tempFile, finalFile, overwrite: true);
+            UpdateDownloadPercent = 100;
+            UpdateProgress?.Invoke(100);
+            if (busy || closing.IsCancellationRequested)
+            {
+                UpdateDownloading = false;
+                Changed?.Invoke();
+                return;
+            }
+            PendingInstallerPath = finalFile;
+            ExitThread();
+        }
+        catch (Exception error) when (IsRecoverable(error) || error is Win32Exception or UnauthorizedAccessException or InvalidDataException)
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+            UpdateDownloading = false;
+            UpdateDownloadPercent = null;
+            UpdateProgress?.Invoke(null);
+            Changed?.Invoke();
+            RecordDiagnosticError("update_check_failed");
+            Cloud.OpenBrowser(manifest.InstallPageUrl);
+        }
+    }
+
+    /// Returns the message to show. Offers one-click update when a newer build exists on the active channel.
     internal async Task<string> CheckUpdatesAsync(IWin32Window? owner = null)
     {
         try
         {
-            string feedPath = Settings.NormalizedChannel == "beta" ? "/windows-beta-channel.json" : "/windows-beta.json";
-            var feed = await api.GetFromJsonAsync<UpdateFeed>(feedPath, closing.Token);
-            if (feed is null || !Version.TryParse(feed.Version, out var latest)) throw new VoiceError("NetworkFailed");
-            if (latest <= Settings.Version) return Get("UpToDate");
+            var found = await FetchUpdateManifestAsync(closing.Token);
+            availableUpdate = found;
+            Changed?.Invoke();
+            if (found is null) return Get("UpToDate");
             var page = new TaskDialogPage
             {
-                Caption = "Sunday Voice", Text = Format("UpdateAvailable", latest.ToString(3)),
+                Caption = "Sunday Voice",
+                Text = Format("UpdateAvailable", found.Version),
                 Buttons = { TaskDialogButton.Yes, TaskDialogButton.No }
             };
             var answer = owner is null ? TaskDialog.ShowDialog(page) : TaskDialog.ShowDialog(owner, page);
-            if (answer == TaskDialogButton.Yes) Cloud.OpenBrowser(Cloud.Origin + (Korean ? "/ko/install" : "/install") + "#windows-beta");
-            return Format("UpdateAvailable", latest.ToString(3));
+            if (answer == TaskDialogButton.Yes) _ = StartUpdateAsync();
+            return Format("UpdateAvailable", found.Version);
         }
         catch (Exception error) when (IsRecoverable(error) || error is Win32Exception)
         {
@@ -647,8 +818,6 @@ internal sealed class VoiceTray : ApplicationContext
             return Get("NetworkFailed");
         }
     }
-
-    private sealed record UpdateFeed(string Version);
 
     internal void CopyLast()
     {
@@ -675,11 +844,14 @@ internal sealed class VoiceTray : ApplicationContext
         }
         var current = new Microphone(MicrophoneIndex(), finishInCloud ? Audio.MaxSeconds : Audio.LocalMaxSeconds);
         current.Level += overlay.SetLevel;
-        streaming = finishInCloud ? null : new LocalStreamingSession(Engine, LocalSpeech.ResolveActionLanguage(action), closing.Token);
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+        streaming = finishInCloud ? null : new LocalStreamingSession(Engine, LocalSpeech.ResolveActionLanguage(action), cancel.Token);
         if (streaming is { } session) current.Data += session.Append;
         try { current.Start(); }
         catch (Exception error) when (error is NAudio.MmException or InvalidOperationException)
         {
+            cancel.Dispose();
+            streaming = null;
             current.Dispose();
             overlay.Show(PillState.Error, Get("MicFailed"));
             RecordDiagnosticError("mic_denied");
@@ -689,11 +861,12 @@ internal sealed class VoiceTray : ApplicationContext
         currentAction = action;
         target = destination;
         microphone = current;
+        dictationCancel = cancel;
         duration.Interval = (finishInCloud ? Audio.MaxSeconds : Audio.LocalMaxSeconds) * 1000;
         duration.Start();
         overlay.Show(PillState.Listening, action: action);
         Changed?.Invoke();
-        _ = FinishRecordingAsync(current, action);
+        _ = FinishRecordingAsync(current, action, cancel);
     }
 
     private void StopRecording()
@@ -709,13 +882,14 @@ internal sealed class VoiceTray : ApplicationContext
         if (microphone is not { } current) return;
         current.Level -= overlay.SetLevel;
         cancelled = current;
+        dictationCancel?.Cancel();
         StopRecording();
         overlay.Show(PillState.Hidden);
     }
 
     private Microphone? cancelled;
 
-    private async Task FinishRecordingAsync(Microphone current, VoiceAction action)
+    private async Task FinishRecordingAsync(Microphone current, VoiceAction action, CancellationTokenSource cancel)
     {
         bool usedCloud = finishInCloud;
         var session = streaming;
@@ -781,7 +955,7 @@ internal sealed class VoiceTray : ApplicationContext
                     cancellation: closing.Token));
             }
         }
-        catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested || cancel.IsCancellationRequested) { }
         catch (ServiceError failure)
         {
             string errCode = (int)failure.Status switch
@@ -811,8 +985,10 @@ internal sealed class VoiceTray : ApplicationContext
             if (microphone == current) microphone = null;
             if (streaming == session) streaming = null;
             if (cancelled == current) cancelled = null;
+            if (dictationCancel == cancel) dictationCancel = null;
             duration.Stop();
             current.Dispose();
+            cancel.Dispose();
             busy = false;
             Changed?.Invoke();
         }
@@ -857,6 +1033,17 @@ internal sealed class VoiceTray : ApplicationContext
         menu.Items.Add(new ToolStripLabel(Korean ? state : state.ToUpperInvariant()) { Font = Theme.Label(7.8f), ForeColor = Theme.Muted, Margin = new Padding(8, 0, 8, 0) });
         menu.Items.Add(new ToolStripLabel(Account?.Identity.Email ?? Get(InCloud ? "mode.status.proCloud" : "mode.status.freeLocal")) { ForeColor = Theme.Muted, Margin = new Padding(8, 0, 8, 6) });
         menu.Items.Add(new ToolStripSeparator());
+        if (AvailableUpdateVersion is { } updateVersion)
+        {
+            var updateItem = menu.Items.Add(
+                UpdateDownloading
+                    ? Format("update.banner.downloading", Math.Max(0, UpdateDownloadPercent ?? 0))
+                    : Format("menu.updateAvailable", updateVersion),
+                null,
+                async (_, _) => await StartUpdateAsync());
+            updateItem.Enabled = !UpdateDownloading && !busy;
+            menu.Items.Add(new ToolStripSeparator());
+        }
         foreach (var (label, value, pane) in Cards.SummaryRows(this))
         {
             var row = menu.Items.Add($"{label}:  {value}", null, (_, _) => OpenSettings(pane));
@@ -913,6 +1100,7 @@ internal sealed class VoiceTray : ApplicationContext
     protected override void ExitThreadCore()
     {
         closing.Cancel();
+        Paste.CancelPendingRestore();
         Hooks?.Dispose();
         StopRecording();
         tray.Visible = false;
@@ -925,6 +1113,7 @@ internal sealed class VoiceTray : ApplicationContext
         {
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             hangWatchdog.Dispose();
+            updateCheckTimer.Dispose();
             retentionTimer.Dispose();
             duration.Dispose();
             Hooks?.Dispose();
