@@ -45,15 +45,52 @@ final class Paster {
                                             "AXMenu", "AXMenuItem", "AXImage", "AXSplitGroup", "AXToolbar", "AXCheckBox", "AXRadioButton",
                                             "AXPopUpButton", "AXSlider", "AXTabGroup", "AXDisclosureTriangle"]
 
+    /// Roles that prove a window does expose its text input to Accessibility.
+    nonisolated static let textInputRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXWebArea"]
+
+    /// Apps that draw their own text views (GPU terminals and editors) expose no text element, so macOS
+    /// reports the window itself as focused even while the user is typing. Such a window can take ⌘V; the
+    /// result is unconfirmed, so the transcript stays on the clipboard. A window that does expose a text
+    /// input just has nothing focused: keep refusing. Reads roles only, never values.
+    static func windowHidesTextInput(_ window: AXUIElement, limit: Int = 400, budget: TimeInterval = 0.25) -> Bool {
+        let deadline = uptime() + budget
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(element, 0.1)
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        return hidesTextInput(root: window, limit: limit, expired: { uptime() >= deadline },
+                              children: { attribute($0, kAXChildrenAttribute) as? [AXUIElement] },
+                              role: { attribute($0, kAXRoleAttribute) as? String })
+    }
+
+    /// True only when the whole tree was read and holds no text input. A tree that is too large, too slow
+    /// or unreadable at the root is unknown, which keeps the refusal.
+    nonisolated static func hidesTextInput<Node>(root: Node, limit: Int, expired: () -> Bool,
+                                                 children: (Node) -> [Node]?, role: (Node) -> String?) -> Bool {
+        guard var queue = children(root) else { return false }
+        var next = 0
+        while next < queue.count {
+            guard next < limit, !expired() else { return false }
+            let node = queue[next]; next += 1
+            if let role = role(node), textInputRoles.contains(role) { return false }
+            queue.append(contentsOf: children(node) ?? [])
+        }
+        return true
+    }
+
     /// Paste through the clipboard. `checked` reports, ~0.15–0.7 s later, whether the text landed:
     /// confirmed → the previous clipboard is restored; unconfirmed or failed → the transcript stays on
     /// the clipboard (unless the user copied something newer) so it is never lost.
     func paste(_ text: String, into target: Target, checked: @escaping @MainActor (Check) -> Void = { _ in }) -> Outcome {
         // Our own window needs neither Accessibility nor the clipboard: the app inserts the text itself.
         if target.isOwnApp, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier { return .ownWindow }
-        guard AXIsProcessTrusted(), let app = target.app,
+        guard AXIsProcessTrusted() else {
+            return .held(reason: "ax_missing")
+        }
+        guard let app = target.app,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
-            return .held(reason: "focus_or_accessibility")
+            return .held(reason: "focus_changed")
         }
         var current: CFTypeRef?
         _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute as CFString, &current)
@@ -67,7 +104,8 @@ final class Paster {
             if (subrole as? String) == (kAXSecureTextFieldSubrole as String) { return .secureField }
             var role: CFTypeRef?
             _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-            if let role = role as? String, Self.nonTextRoles.contains(role) { return .held(reason: "not_text_field") }
+            if let role = role as? String, Self.nonTextRoles.contains(role),
+               !(role == "AXWindow" && Self.windowHidesTextInput(element)) { return .held(reason: "not_text_field") }
             // Only inspect context for the same, currently focused, non-secure target.
             // It stays local to this paste; never capture, retain or log the field's value.
             if let actual = current, CFEqual(element, actual) {
@@ -133,13 +171,28 @@ final class Paster {
         }
     }
 
-    /// The pasted text appears once more than before (whitespace-insensitive, for fields that
-    /// normalise spaces or line breaks).
+    /// The pasted text appears once more than before (whitespace-, case-, and smart-punctuation-insensitive,
+    /// for macOS fields that normalise spaces, line breaks, smart quotes/dashes/ellipsis, or auto-capitalisation).
     nonisolated static func pasteLanded(before: String, after: String, inserted: String) -> Bool {
-        func squash(_ s: String) -> String { s.filter { !$0.isWhitespace } }
-        let core = squash(inserted)
+        func normalize(_ s: String) -> String {
+            var out = ""
+            out.reserveCapacity(s.count)
+            for ch in s where !ch.isWhitespace {
+                switch ch {
+                case "\u{2018}", "\u{2019}", "\u{201B}", "\u{2032}": out.append("'")
+                case "\u{201C}", "\u{201D}", "\u{201E}", "\u{2033}": out.append("\"")
+                case "\u{2026}": out.append("...")
+                case "\u{2013}", "\u{2014}", "\u{2212}", "-":
+                    if out.last != "-" { out.append("-") }
+                default:
+                    out.append(contentsOf: ch.lowercased())
+                }
+            }
+            return out
+        }
+        let core = normalize(inserted)
         guard !core.isEmpty else { return true }
-        func count(_ haystack: String) -> Int { haystack.isEmpty ? 0 : squash(haystack).components(separatedBy: core).count - 1 }
+        func count(_ haystack: String) -> Int { haystack.isEmpty ? 0 : normalize(haystack).components(separatedBy: core).count - 1 }
         return count(after) > count(before)
     }
 

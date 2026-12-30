@@ -14,6 +14,7 @@ internal sealed class SettingsWindow : Form
     private int pane;
     private Label? modelLine;
     private Label? cohereProgressLine;
+    private BrandButton? updateButton;
     private Label? notice;
 
     internal SettingsWindow(VoiceTray voice, int pane)
@@ -38,8 +39,9 @@ internal sealed class SettingsWindow : Form
         HandleCreated += (_, _) => Theme.ApplyWindowChrome(this);
         voice.Changed += OnChanged;
         voice.ModelProgress += OnModel;
+        voice.UpdateProgress += OnUpdateProgress;
         voice.Notice += OnNotice;
-        FormClosed += (_, _) => { voice.Changed -= OnChanged; voice.ModelProgress -= OnModel; voice.Notice -= OnNotice; };
+        FormClosed += (_, _) => { voice.Changed -= OnChanged; voice.ModelProgress -= OnModel; voice.UpdateProgress -= OnUpdateProgress; voice.Notice -= OnNotice; };
         Render();
     }
 
@@ -62,6 +64,25 @@ internal sealed class SettingsWindow : Form
         if (modelLine is not null && !modelLine.IsDisposed) modelLine.Text = ModelText();
         if (cohereProgressLine is not null && !cohereProgressLine.IsDisposed && voice.CohereDownloading)
             cohereProgressLine.Text = Format("model.cohere.downloading", Math.Max(0, voice.CoherePercent ?? 0));
+    }
+
+    private void OnUpdateProgress(int? percent)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        BeginInvoke(() =>
+        {
+            if (updateButton is null || updateButton.IsDisposed) return;
+            if (voice.UpdateDownloading)
+            {
+                updateButton.Enabled = false;
+                updateButton.Text = Format("update.banner.downloading", Math.Max(0, percent ?? 0));
+            }
+            else
+            {
+                updateButton.Enabled = true;
+                updateButton.Text = Get("update.banner.action");
+            }
+        });
     }
 
     private void OnNotice(string text, bool alert)
@@ -110,8 +131,10 @@ internal sealed class SettingsWindow : Form
         foreach (var control in old) control.Dispose();
         modelLine = null;
         cohereProgressLine = null;
+        updateButton = null;
         var column = Ui.Scroll(new Padding(32, 28, 24, 28));
         notice = Ui.Status(Section);
+        RenderUpdateBanner(column);
         switch (pane)
         {
             case 0: Overview(column); break;
@@ -122,6 +145,32 @@ internal sealed class SettingsWindow : Form
         column.Controls.Add(notice);
         content.Controls.Add(column);
         ResumeLayout(true);
+    }
+
+    private void RenderUpdateBanner(FlowLayoutPanel column)
+    {
+        if (voice.AvailableUpdateVersion is not { } version) return;
+        var card = new Card(Section, proof: true) { Margin = new Padding(0, 0, 0, 14) };
+        int inner = Section - 38;
+        card.Controls.Add(Ui.Row(
+            Ui.CardTitle(Format("update.banner.title", version), inner - 110),
+            new Chip(Get("update.banner.badge"), true)));
+        card.Controls.Add(Ui.Small(Get("update.banner.body"), inner, size: 9.5f));
+        updateButton = new BrandButton(
+            voice.UpdateDownloading
+                ? Format("update.banner.downloading", Math.Max(0, voice.UpdateDownloadPercent ?? 0))
+                : Get("update.banner.action"),
+            ButtonKind.Primary,
+            async (_, _) => await voice.StartUpdateAsync())
+        {
+            Enabled = !voice.UpdateDownloading
+        };
+        var actions = Ui.Row(
+            updateButton,
+            new BrandButton(Get("hud.button.whatsNew"), ButtonKind.Link, (_, _) =>
+                Cloud.OpenBrowser(voice.AvailableUpdateWhatsNewUrl ?? UpdateChecker.WhatsNewUrl(version, Korean))));
+        card.Controls.Add(actions);
+        column.Controls.Add(card);
     }
 
     private void Overview(FlowLayoutPanel column)

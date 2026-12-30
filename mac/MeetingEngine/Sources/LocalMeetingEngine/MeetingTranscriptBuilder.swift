@@ -162,7 +162,10 @@ enum MeetingTranscriptBuilder {
         var lines = ["Meeting transcript", "Recorded: \(ISO8601DateFormatter().string(from: document.startedAt))"]
         let separated = document.segments.contains { $0.speaker != nil }
         if document.transcription != nil || separated {
-            lines.append("Recorded and transcribed on this Mac.")
+            let isCloud = document.transcription?.mode == "cloud" || document.transcription?.speechModel == "scribe_v2"
+            lines.append(isCloud
+                ? "Recorded on this Mac and transcribed with Sunday Voice Pro Cloud."
+                : "Recorded and transcribed on this Mac.")
             lines.append(separated
                 ? "Voices are separated automatically: You = this Mac's microphone; Speaker N = a voice in the meeting audio. Names are not identified."
                 : "You = microphone; Meeting audio = Mac audio. Voices were not separated for this recording.")

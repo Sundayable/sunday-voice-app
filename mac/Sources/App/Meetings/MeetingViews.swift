@@ -153,7 +153,7 @@ struct MeetingPanelView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.muted(scheme))
-                    Circle().fill(Theme.approval).frame(width: 8, height: 8)
+                    Circle().fill(Theme.state(scheme)).frame(width: 8, height: 8)
                     Text(coordinator.elapsedLabel).font(Theme.label(13)).monospacedDigit()
                 }
                 .frame(maxHeight: .infinity).contentShape(Rectangle())
@@ -179,7 +179,9 @@ struct MeetingPanelView: View {
                 Image(systemName: "waveform").font(.system(size: 12, weight: .semibold))
                 Text(verbatim: AppIdentity.name).font(Theme.text(12, medium: true))
                 Spacer()
-                Text(ko ? "이 MAC에서 처리" : "ON THIS MAC").font(Theme.label(9))
+                Text(coordinator.usesCloudTranscription
+                     ? (ko ? "PRO 클라우드 전사" : "PRO CLOUD")
+                     : (ko ? "이 MAC에서 처리" : "ON THIS MAC")).font(Theme.label(9))
                 if coordinator.panelKind == .recording && coordinator.phase == .recording && coordinator.autoStopDeadline == nil {
                     Button(action: collapse) {
                         Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 10, weight: .semibold))
@@ -208,7 +210,9 @@ struct MeetingPanelView: View {
                     }
                 } else {
                     Text(coordinator.suggestedApp.map { ko ? "\($0)에서 마이크를 사용하고 있어요." : "\($0) is using the microphone." }
-                         ?? (ko ? "내 마이크와 미팅 오디오를 이 Mac에 녹음하고, 끝나면 전사본을 만들어요." : "Your microphone and meeting audio, recorded on this Mac and written up afterwards."))
+                         ?? (coordinator.usesCloudTranscription
+                             ? (ko ? "내 마이크와 미팅 오디오를 녹음하고, 끝나면 Pro 클라우드에서 화자별로 빠르게 전사해요." : "Records your microphone and meeting audio, then transcribes speakers quickly in Pro Cloud.")
+                             : (ko ? "내 마이크와 미팅 오디오를 이 Mac에 녹음하고, 끝나면 이 Mac에서 전사본을 만들어요." : "Your microphone and meeting audio, recorded on this Mac and written up afterwards.")))
                         .font(Theme.text(13)).foregroundStyle(Theme.muted(scheme))
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -254,7 +258,7 @@ struct MeetingPanelView: View {
                 }
             case .recording where coordinator.autoStopDeadline != nil:
                 HStack(spacing: 9) {
-                    Circle().fill(Theme.approval).frame(width: 9, height: 9).accessibilityHidden(true)
+                    Circle().fill(Theme.state(scheme)).frame(width: 9, height: 9).accessibilityHidden(true)
                     Text(ko ? "미팅이 끝났어요" : "Meeting ended").font(Theme.display(18))
                     Spacer()
                     Text(coordinator.elapsedLabel).font(Theme.label(13)).monospacedDigit()
@@ -273,7 +277,7 @@ struct MeetingPanelView: View {
                 }
             case .recording:
                 HStack(spacing: 9) {
-                    Circle().fill(coordinator.phase == .recording ? Theme.approval : Theme.slate).frame(width: 9, height: 9)
+                    Circle().fill(coordinator.phase == .recording ? Theme.state(scheme) : Theme.slate).frame(width: 9, height: 9)
                         .accessibilityLabel(coordinator.phase == .recording ? (ko ? "녹음 중" : "Recording") : (ko ? "준비 중" : "Preparing"))
                     Text(coordinator.phase == .recovering ? (ko ? "오디오 다시 연결 중" : "Reconnecting audio")
                          : coordinator.phase == .recording ? (ko ? "미팅 녹음 중" : "Meeting recording")
@@ -286,8 +290,10 @@ struct MeetingPanelView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Text(coordinator.phase == .recording
-                         ? (ko ? "실시간 저장 중 · 통화 후 전사" : "Saved as you go · transcript after the call")
-                         : (ko ? "녹음은 이 Mac에만 저장돼요" : "Your recording stays here"))
+                         ? (coordinator.usesCloudTranscription
+                            ? (ko ? "암호화 전송 중 · 통화 후 바로 전사" : "Uploading encrypted audio · fast transcript after call")
+                            : (ko ? "실시간 저장 중 · 통화 후 전사" : "Saved as you go · transcript after the call"))
+                         : (ko ? "녹음은 이 Mac에 먼저 안전하게 저장돼요" : "Saved locally first"))
                         .font(Theme.text(11)).foregroundStyle(Theme.muted(scheme))
                     Spacer()
                     Button(ko ? "중지" : "Stop") { Task { await coordinator.stop() } }.buttonStyle(MeetingPrimaryButton())
@@ -298,10 +304,10 @@ struct MeetingPanelView: View {
                 Text(coordinator.resultStatusMessage).font(Theme.text(13)).foregroundStyle(Theme.muted(scheme))
                     .fixedSize(horizontal: false, vertical: true)
                 if let detail = coordinator.transcriptionDetail {
-                    let summary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: ko)
+                    let summary = MeetingCoordinator.transcriptionStatusSummary(detail, isKorean: ko, usesCloud: coordinator.usesCloudTranscription)
                     VStack(alignment: .leading, spacing: 6) {
                         ProgressView(value: detail.fraction > 0 ? min(1, detail.fraction) : nil)
-                            .tint(Theme.approval)
+                            .tint(Theme.state(scheme))
                         HStack(spacing: 8) {
                             if !summary.progressLabel.isEmpty {
                                 Text(summary.progressLabel)
@@ -392,7 +398,7 @@ extension MeetingCoordinator {
             return L("meeting.result.transcribing")
         case .waitingForModel:
             return L("meeting.result.waitingForModel")
-        case .idle where statusMessage == "Transcript ready on this Mac.":
+        case .idle where statusMessage == "Transcript ready on this Mac." || statusMessage == "Transcript saved on this Mac.":
             return L("meeting.result.ready")
         case .idle where statusMessage == "Transcript saved. No speech was detected.":
             return L("meeting.result.noSpeech")
@@ -416,8 +422,13 @@ struct MeetingSettingsView: View {
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(ko ? "미팅" : "Meetings").font(Theme.display(25))
-                Text(ko ? "이 Mac에서 녹음하고, 화자별로 구분된 전사본을 만들어요." : "Recorded on this Mac, then written up with who said what.")
+                Text(coordinator.usesCloudTranscription
+                     ? (ko ? "이 Mac에서 녹음하고 Pro 클라우드에서 화자별로 빠르게 전사해요. 오프라인이면 로컬로 자동 전환돼요."
+                           : "Recorded on this Mac and transcribed quickly in Pro Cloud with speaker labels. Falls back to this Mac if offline.")
+                     : (ko ? "이 Mac에서 녹음하고 로컬에서 화자별로 구분된 전사본을 만들어요."
+                           : "Recorded and transcribed on this Mac with speaker labels."))
                     .font(Theme.text(13)).foregroundStyle(Theme.muted(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(coordinator.isBusy ? (ko ? "진행 중인 미팅 보기" : "Show meeting") : (ko ? "미팅 시작하기" : "Start a meeting")) { coordinator.presentManualStart() }
                         .buttonStyle(MeetingPrimaryButton())
@@ -426,13 +437,15 @@ struct MeetingSettingsView: View {
             }
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Image(systemName: coordinator.needsModelSetup ? "arrow.down.circle" : "checkmark.circle.fill")
-                        .foregroundStyle(coordinator.needsModelSetup ? Theme.muted(scheme) : Theme.approval)
-                    Text(!coordinator.needsModelSetup
-                         ? (ko ? "음성 모델 준비됨" : "Speech models ready")
-                         : coordinator.modelReady
-                            ? (ko ? "화자 분리 모델 미설치" : "Voice separation not downloaded")
-                            : (ko ? "음성 모델 미설치" : "Speech models not downloaded"))
+                    Image(systemName: coordinator.usesCloudTranscription ? "bolt.horizontal.circle.fill" : (coordinator.needsModelSetup ? "arrow.down.circle" : "checkmark.circle.fill"))
+                        .foregroundStyle(coordinator.usesCloudTranscription || !coordinator.needsModelSetup ? Theme.state(scheme) : Theme.muted(scheme))
+                    Text(coordinator.usesCloudTranscription
+                         ? (ko ? "Pro 클라우드 전사 준비됨" : "Pro Cloud transcription ready")
+                         : (!coordinator.needsModelSetup
+                            ? (ko ? "음성 모델 준비됨" : "Speech models ready")
+                            : coordinator.modelReady
+                                ? (ko ? "화자 분리 모델 미설치" : "Voice separation not downloaded")
+                                : (ko ? "음성 모델 미설치" : "Speech models not downloaded")))
                         .font(Theme.display(16, semibold: true))
                 }
                 MeetingTranscriptionStatus(coordinator: coordinator)
@@ -441,25 +454,37 @@ struct MeetingSettingsView: View {
                      : (ko ? "녹음하려면 마이크와 시스템 오디오 권한이 필요해요." : "Microphone and system audio access are needed to record."))
                     .font(Theme.text(12)).foregroundStyle(Theme.muted(scheme))
                 Rectangle().fill(Theme.rule(scheme)).frame(height: 1)
+                if coordinator.isProEntitled {
+                    SettingsToggleRow(
+                        title: ko ? "이 Mac에서만 전사하기" : "Transcribe on this Mac only",
+                        detail: ko
+                            ? "끄면 Pro 클라우드에서 미팅을 화자별로 빠르게 전사하고 오디오는 전사 직후 삭제해요. 켜면 모든 미팅을 이 Mac 안에서만 전사해요."
+                            : "When off, Pro Cloud transcribes meetings with speaker labels and deletes audio right after. Turn on to keep all meeting transcription on this Mac.",
+                        isOn: $coordinator.transcribeOnMacOnly
+                    )
+                }
                 SettingsToggleRow(title: ko ? "통화 감지 시 자동으로 녹음 시작" : "Start recording automatically when a call is detected",
                                   isOn: $coordinator.autoStartEnabled)
                 SettingsToggleRow(title: ko ? "Meet·Zoom·Teams·Slack 통화 종료 시 자동 저장" : "Stop and save when a Meet, Zoom, Teams or Slack call ends",
                                   isOn: $coordinator.autoStopEnabled)
                 SettingsToggleRow(title: ko ? "미팅 오디오 30일 보관" : "Keep meeting audio for 30 days",
                                   isOn: $coordinator.keepAudioEnabled)
-                if coordinator.needsModelSetup {
-                    Text(coordinator.modelReady
-                         ? (ko ? "화자 분리 모델 · 약 11 MB. 설치하지 않으면 '나'와 '미팅 오디오'로만 표시돼요." : "Voice separation · about 11 MB. Without it transcripts show only You and Meeting audio.")
-                         : (ko ? "Whisper large-v3-turbo + 화자 분리 · 약 660 MB. 모델이 없어도 녹음은 먼저 저장할 수 있어요." : "Whisper large-v3 turbo + voice separation · about 660 MB download, plus preparation space. Meetings are still recorded without it."))
-                        .font(Theme.text(11)).foregroundStyle(Theme.muted(scheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if coordinator.phase == .preparing && coordinator.needsModelSetup {
-                    ProgressView(value: coordinator.setupProgress > 0 ? coordinator.setupProgress : nil)
-                }
-                if coordinator.needsModelSetup {
-                    Button(coordinator.modelReady ? (ko ? "화자 분리 모델 다운로드" : "Download voice separation") : (ko ? "모델 다운로드" : "Download models")) { Task { await coordinator.prepareModel() } }
-                        .buttonStyle(MeetingPrimaryButton()).disabled(coordinator.isBusy)
+                if !coordinator.usesCloudTranscription {
+                    localEngineSection
+                } else {
+                    Rectangle().fill(Theme.rule(scheme)).frame(height: 1)
+                    DisclosureGroup(ko ? "오프라인 대체 모델 설정 (선택)" : "Offline fallback models (optional)") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(ko
+                                 ? "인터넷이 끊기거나 서버 오류가 나면 이 Mac의 로컬 모델로 자동 전환돼요."
+                                 : "Used automatically if you are offline or Pro Cloud is temporarily unavailable.")
+                                .font(Theme.text(11.5)).foregroundStyle(Theme.muted(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                            localEngineSection
+                        }
+                        .padding(.top, 8)
+                    }
+                    .font(Theme.text(12.5, medium: true)).tint(Theme.text(scheme))
                 }
                 if !coordinator.microphoneAccessGranted || !coordinator.systemAudioAccessGranted {
                     Text(ko ? "macOS 안내가 뜨면 시스템 설정 → 개인정보 보호 및 보안에서 Sunday Voice를 허용해 주세요." : "Allow Sunday Voice in System Settings → Privacy & Security when macOS asks.")
@@ -496,7 +521,11 @@ struct MeetingSettingsView: View {
                 }.font(Theme.text(12)).padding(.top, 12)
             }.font(Theme.text(13, medium: true)).tint(Theme.text(scheme))
             VStack(alignment: .leading, spacing: 7) {
-                Text(ko ? "오디오와 전사본은 모두 이 Mac에만 남아요. 미팅이 진행되는 동안만 녹음하고, 끝나면 로컬에서 전사한 뒤 보관 옵션을 켜지 않았으면 오디오는 자동으로 삭제해요." : "Audio and transcripts stay on this Mac. A meeting is only recorded while it runs; the transcript is written afterwards, and the audio is removed once it exists unless you keep it.")
+                Text(coordinator.usesCloudTranscription
+                     ? (ko ? "Pro 클라우드 전사가 켜져 있으면 녹음된 오디오 조각을 암호화해 전송하고, 전사가 끝나면 서버에서 즉시 삭제해요. 오프라인이거나 서버 오류가 나면 이 Mac에서 자동으로 로컬 전사해요. 전사본은 이 Mac에만 저장되며, 보관 옵션을 켜지 않았으면 로컬 오디오도 전사 후 삭제해요."
+                           : "With Pro Cloud transcription on, encrypted audio chunks are uploaded for fast speaker-labeled transcription and deleted from the server right after. If you are offline, transcription falls back to this Mac automatically. Transcripts stay on this Mac, and local audio is removed once written unless you choose to keep it.")
+                     : (ko ? "오디오와 전사본은 모두 이 Mac에만 남아요. 미팅이 진행되는 동안만 녹음하고, 끝나면 로컬에서 전사한 뒤 보관 옵션을 켜지 않았으면 오디오는 자동으로 삭제해요."
+                           : "Audio and transcripts stay on this Mac. A meeting is only recorded while it runs; the transcript is written afterwards, and the audio is removed once it exists unless you keep it."))
                     .font(Theme.text(12)).foregroundStyle(Theme.muted(scheme))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(ko ? "화자는 자동으로 구분되지만 실명은 붙이지 않아요. macOS 15 이상이 필요해요." : "Voices are separated automatically, not named. Requires macOS 15 or later.")
@@ -506,10 +535,118 @@ struct MeetingSettingsView: View {
         .frame(maxWidth: 560, alignment: .leading)
         .foregroundStyle(Theme.text(scheme))
         .background(Theme.ground(scheme))
-        .tint(Theme.approval)
+        .tint(Theme.state(scheme))
         .onAppear { coordinator.refreshPermissions() }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             coordinator.refreshPermissions()
+        }
+    }
+
+    @ViewBuilder
+    private var localEngineSection: some View {
+        if coordinator.isAppleSilicon {
+            Rectangle().fill(Theme.rule(scheme)).frame(height: 1)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(ko ? "로컬 전사 엔진 (Apple Silicon)" : "Local transcription engine (Apple Silicon)")
+                        .font(Theme.text(13, medium: true))
+                    Spacer()
+                    Picker("", selection: Binding<Bool>(
+                        get: { coordinator.enginePreference.usesCohere },
+                        set: { useCohere in
+                            if useCohere {
+                                coordinator.enginePreference = coordinator.enginePreference.uses2BPostMeetingPass ? .cohereNanoAnd2B : .cohereNano
+                            } else {
+                                coordinator.enginePreference = .whisperKit
+                            }
+                        }
+                    )) {
+                        Text(ko ? "WhisperKit (기본)" : "WhisperKit (Default)").tag(false)
+                        Text(ko ? "Cohere 2 (베타)" : "Cohere 2 (Opt-in)").tag(true)
+                    }
+                    .labelsHidden().frame(width: 180)
+                }
+                if coordinator.enginePreference.usesCohere {
+                    Text(ko
+                         ? "Cohere 2 Nano 8-bit(약 565 MB)로 실시간 프리뷰와 고속 로컬 전사를 처리하고, 화자 분리(SpeakerKit)는 그대로 유지해요. 모델이 없거나 오류가 나면 WhisperKit으로 자동 전환돼요."
+                         : "Uses Cohere 2 Nano 8-bit (~565 MB) for live preview and fast on-device transcripts while keeping SpeakerKit diarization. Falls back to WhisperKit automatically if unavailable.")
+                        .font(Theme.text(11.5)).foregroundStyle(Theme.muted(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        if coordinator.cohereNanoReady {
+                            Label(ko ? "Cohere 2 Nano 준비됨 (받아쓰기 공유)" : "Cohere 2 Nano ready (shared with dictation)", systemImage: "checkmark.circle.fill")
+                                .font(Theme.text(11.5, medium: true))
+                                .foregroundStyle(Theme.state(scheme))
+                        } else if coordinator.activeCohereDownload == .nano8Bit {
+                            ProgressView(value: coordinator.setupProgress > 0 ? coordinator.setupProgress : nil)
+                                .frame(maxWidth: 160)
+                            Text("\(Int((min(1, max(0, coordinator.setupProgress)) * 100).rounded()))%")
+                                .font(Theme.label(10)).monospacedDigit()
+                        } else {
+                            Button(ko ? "Cohere 2 Nano 다운로드 (약 565 MB)" : "Download Cohere 2 Nano (~565 MB)") {
+                                Task { await coordinator.prepareCohereModel(variant: .nano8Bit) }
+                            }
+                            .buttonStyle(MeetingSecondaryButton())
+                            .disabled(coordinator.isBusy)
+                        }
+                    }
+
+                    SettingsToggleRow(
+                        title: ko ? "미팅 종료 후 Cohere 2B 고정밀 배치 전사 (약 2.57 GB)" : "Run Cohere 2B high-accuracy post-meeting pass (~2.57 GB)",
+                        detail: ko
+                            ? "한국어·한영 정확도를 높이고, 전사가 끝나면 메모리를 즉시 해제해요."
+                            : "Higher Korean and bilingual accuracy after the call; unloads from memory as soon as transcription finishes.",
+                        isOn: Binding<Bool>(
+                            get: { coordinator.enginePreference == .cohereNanoAnd2B },
+                            set: { use2B in
+                                coordinator.enginePreference = use2B ? .cohereNanoAnd2B : .cohereNano
+                            }
+                        )
+                    )
+
+                    if coordinator.enginePreference == .cohereNanoAnd2B {
+                        HStack(spacing: 10) {
+                            if coordinator.cohere2BReady {
+                                Label(ko ? "Cohere 2B 8-bit 준비됨 (SHA-256 검증됨)" : "Cohere 2B 8-bit ready (SHA-256 verified)", systemImage: "checkmark.circle.fill")
+                                    .font(Theme.text(11.5, medium: true))
+                                    .foregroundStyle(Theme.state(scheme))
+                            } else if coordinator.activeCohereDownload == .full2B8Bit {
+                                ProgressView(value: coordinator.setupProgress > 0 ? coordinator.setupProgress : nil)
+                                    .frame(maxWidth: 160)
+                                Text("\(Int((min(1, max(0, coordinator.setupProgress)) * 100).rounded()))%")
+                                    .font(Theme.label(10)).monospacedDigit()
+                            } else {
+                                Button(ko ? "Cohere 2B 다운로드 (약 2.57 GB · 3.8 GB 여유 필요)" : "Download Cohere 2B (~2.57 GB · 3.8 GB free needed)") {
+                                    Task { await coordinator.prepareCohereModel(variant: .full2B8Bit) }
+                                }
+                                .buttonStyle(MeetingSecondaryButton())
+                                .disabled(coordinator.isBusy)
+                            }
+                        }
+                    }
+                } else {
+                    Text(ko
+                         ? "WhisperKit이 기본 로컬 엔진이에요. Apple Silicon에서는 Cohere 2(베타)를 선택해 속도와 한영 경계 정확도를 높일 수 있어요."
+                         : "WhisperKit is the default local engine. On Apple Silicon, opt into Cohere 2 for faster transcription and cleaner KO/EN boundaries.")
+                        .font(Theme.text(11.5)).foregroundStyle(Theme.muted(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        if coordinator.needsLocalModelSetup {
+            Text(coordinator.modelReady
+                 ? (ko ? "화자 분리 모델 · 약 11 MB. 설치하지 않으면 '나'와 '미팅 오디오'로만 표시돼요." : "Voice separation · about 11 MB. Without it transcripts show only You and Meeting audio.")
+                 : (ko ? "Whisper large-v3-turbo + 화자 분리 · 약 660 MB. 모델이 없어도 녹음은 먼저 저장할 수 있어요." : "Whisper large-v3 turbo + voice separation · about 660 MB download, plus preparation space. Meetings are still recorded without it."))
+                .font(Theme.text(11)).foregroundStyle(Theme.muted(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if coordinator.phase == .preparing && coordinator.needsLocalModelSetup {
+            ProgressView(value: coordinator.setupProgress > 0 ? coordinator.setupProgress : nil)
+        }
+        if coordinator.needsLocalModelSetup {
+            Button(coordinator.modelReady ? (ko ? "화자 분리 모델 다운로드" : "Download voice separation") : (ko ? "로컬 모델 다운로드" : "Download local models")) { Task { await coordinator.prepareModel() } }
+                .buttonStyle(MeetingPrimaryButton()).disabled(coordinator.isBusy)
         }
     }
 }
@@ -526,7 +663,7 @@ private struct MeetingTranscriptionStatus: View {
             EmptyView()
         case .running(let progress, let pending, let detail):
             let current = detail ?? MeetingTranscriptionProgress(fraction: progress)
-            let summary = MeetingCoordinator.transcriptionStatusSummary(current, isKorean: ko)
+            let summary = MeetingCoordinator.transcriptionStatusSummary(current, isKorean: ko, usesCloud: coordinator.usesCloudTranscription)
             VStack(alignment: .leading, spacing: 6) {
                 Text(pending > 1
                      ? (ko ? "전사본 작성 중 · \(pending)개 남음" : "Writing transcripts · \(pending) recordings left")

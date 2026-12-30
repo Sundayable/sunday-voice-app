@@ -283,10 +283,27 @@ final class UpdateReminderTests: XCTestCase {
         XCTAssertNil(UpdateReminder.detectJustUpdated(currentVersion: "0.3.35", currentBuild: "80", onboardingCompleted: true, defaults: defaults))
     }
 
-    func testWhatsNewURLTargetsReleaseTag() {
+    func testWhatsNewURLTargetsPublicUpdatesPage() {
+        let home = URL(string: "https://voice.sundayable.com")!
         XCTAssertEqual(
-            UpdateReminder.whatsNewURL(version: "0.3.35").absoluteString,
-            "https://github.com/Sundayable/sunday-voice-app/releases/tag/v0.3.35"
+            UpdateReminder.whatsNewURL(version: "0.3.49", languageCode: "en", webHome: home).absoluteString,
+            "https://voice.sundayable.com/updates#v0.3.49"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "0.3.49", languageCode: "ko", webHome: home).absoluteString,
+            "https://voice.sundayable.com/ko/updates#v0.3.49"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "v0.3.50", languageCode: "en", webHome: home).absoluteString,
+            "https://voice.sundayable.com/updates#v0.3.50"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "   ", languageCode: "en", webHome: home).absoluteString,
+            "https://voice.sundayable.com/updates"
+        )
+        XCTAssertEqual(
+            UpdateReminder.whatsNewURL(version: "", languageCode: "ko", webHome: home).absoluteString,
+            "https://voice.sundayable.com/ko/updates"
         )
     }
 
@@ -303,5 +320,66 @@ final class UpdateReminderTests: XCTestCase {
 
         RuntimeActivityMarker.update(activeKind: nil, url: url)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testUpdateVersionCheckDetectsOutdatedMacReleases() throws {
+        XCTAssertTrue(UpdateVersionCheck.isBehind(currentVersion: "0.3.43", currentBuild: "88", latestVersion: "0.3.49", latestBuild: "94"))
+        XCTAssertTrue(UpdateVersionCheck.isBehind(currentVersion: "0.3.49", currentBuild: "93", latestVersion: "0.3.49", latestBuild: "94"))
+        XCTAssertFalse(UpdateVersionCheck.isBehind(currentVersion: "0.3.49", currentBuild: "94", latestVersion: "0.3.49", latestBuild: "94"))
+        XCTAssertFalse(UpdateVersionCheck.isBehind(currentVersion: "0.3.52", currentBuild: "97", latestVersion: "0.3.49", latestBuild: "94"))
+
+        let json = """
+        {
+          "mac": {
+            "stable": { "version": "0.3.49", "build": "94" },
+            "beta": { "version": "0.3.52", "build": "97" },
+            "minRecommendedVersion": "0.3.49",
+            "minRecommendedBuild": "94"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let outdated = try XCTUnwrap(UpdateVersionCheck.parseVersionResponse(json, channel: "stable", currentVersion: "0.3.43", currentBuild: "88"))
+        XCTAssertEqual(outdated, ServerVersionInfo(version: "0.3.49", build: "94", recommended: true))
+        XCTAssertNil(UpdateVersionCheck.parseVersionResponse(json, channel: "stable", currentVersion: "0.3.49", currentBuild: "94"))
+        let betaOutdated = try XCTUnwrap(UpdateVersionCheck.parseVersionResponse(json, channel: "beta", currentVersion: "0.3.49", currentBuild: "94"))
+        XCTAssertEqual(betaOutdated, ServerVersionInfo(version: "0.3.52", build: "97", recommended: false))
+    }
+
+    func testFloatingUpdateBannerRateLimitAndHUDState() {
+        let suiteName = "sv-update-banner-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(UpdateReminder.shouldShowFloatingBanner(for: "0.3.53", now: t0, defaults: defaults))
+        UpdateReminder.recordFloatingBannerShown(for: "0.3.53", now: t0, defaults: defaults)
+        XCTAssertFalse(UpdateReminder.shouldShowFloatingBanner(for: "0.3.53", now: t0.addingTimeInterval(3600), defaults: defaults))
+        XCTAssertTrue(UpdateReminder.shouldShowFloatingBanner(for: "0.3.53", now: t0.addingTimeInterval(25 * 3600), defaults: defaults))
+        XCTAssertTrue(UpdateReminder.shouldShowFloatingBanner(for: "0.3.54", now: t0.addingTimeInterval(60), defaults: defaults))
+
+        let state = HUDState.updateAvailable(version: "0.3.53", ready: false)
+        XCTAssertTrue(state.isPersistentNotice)
+        XCTAssertTrue(state.hasButtons)
+    }
+
+    func testUpdateBannerStringsLocalizedWithoutEmDashes() {
+        let keysWithVersion = ["hud.updateAvailable", "hud.updateReady", "update.banner.title", "update.banner.readyTitle"]
+        let plainKeys = ["hud.button.updateNow", "hud.button.restartUpdate", "hud.button.later", "update.banner.badge", "update.banner.body", "update.banner.readyBody"]
+        let original = UILanguage.choice
+        defer { UILanguage.choice = original }
+        for lang in ["en", "ko"] {
+            UILanguage.choice = lang
+            for key in keysWithVersion {
+                let text = L(key, "0.3.53")
+                XCTAssertTrue(text.contains("0.3.53"), "\(key) (\(lang)) missing version: \(text)")
+                XCTAssertFalse(text.contains("\u{2014}"), "\(key) (\(lang)) contains em dash: \(text)")
+            }
+            for key in plainKeys {
+                let text = L(key)
+                XCTAssertFalse(text.isEmpty || text == key, "\(key) (\(lang)) missing localization")
+                XCTAssertFalse(text.contains("\u{2014}"), "\(key) (\(lang)) contains em dash: \(text)")
+            }
+        }
     }
 }

@@ -7,7 +7,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.library(name: "DictationEngine", targets: ["DictationEngine"])],
     targets: [
-        .target(name: "DictationEngine", path: "Sources/DictationEngine"),
+        .target(name: "DictationAudioBridge", path: "Sources/DictationAudioBridge", publicHeadersPath: "include"),
+        .target(name: "DictationEngine", dependencies: ["DictationAudioBridge"], path: "Sources/DictationEngine"),
         .testTarget(name: "DictationEngineTests", dependencies: ["DictationEngine"], path: "Tests/DictationEngineTests"),
     ]
 )

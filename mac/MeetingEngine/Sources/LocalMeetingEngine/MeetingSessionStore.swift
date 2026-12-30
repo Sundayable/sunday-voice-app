@@ -147,15 +147,25 @@ actor MeetingPostProcessor {
     private let root: URL
     private let workRoot: URL
     private let engine: any MeetingTranscribing
+    private var cloudProvider: (any MeetingCloudTranscribing)?
+    private let liveUploader: MeetingLiveCloudUploader?
     /// Recordings being processed right now. An actor still interleaves at every `await`,
     /// so a second request for the same recording must be refused, not run alongside the first.
     private var inFlight: Set<String> = []
     private static let cleanupSuffix = ".transcript-committed"
 
-    init(root: URL, workRoot: URL, engine: any MeetingTranscribing) {
+    init(root: URL, workRoot: URL, engine: any MeetingTranscribing,
+         cloudProvider: (any MeetingCloudTranscribing)? = nil,
+         liveUploader: MeetingLiveCloudUploader? = nil) {
         self.root = root
         self.workRoot = workRoot
         self.engine = engine
+        self.cloudProvider = cloudProvider
+        self.liveUploader = liveUploader
+    }
+
+    func setCloudProvider(_ provider: (any MeetingCloudTranscribing)?) {
+        self.cloudProvider = provider
     }
 
     /// Recordings waiting for a transcript, oldest first. The one still being captured is excluded.
@@ -241,12 +251,12 @@ actor MeetingPostProcessor {
     }
 
     /// Writes the final transcript for one recording and returns its location.
-    func process(_ captureDirectory: URL, keepAudio: Bool, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        try await processDetailed(captureDirectory, keepAudio: keepAudio) { detail in progress(detail.fraction) }
+    func process(_ captureDirectory: URL, keepAudio: Bool, allowCloud: Bool = true, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try await processDetailed(captureDirectory, keepAudio: keepAudio, allowCloud: allowCloud) { detail in progress(detail.fraction) }
     }
 
     /// Writes the final transcript for one recording, reporting structured audio progress and live ETA.
-    func processDetailed(_ captureDirectory: URL, keepAudio: Bool, progress: @escaping @Sendable (MeetingTranscriptionProgress) -> Void) async throws -> URL {
+    func processDetailed(_ captureDirectory: URL, keepAudio: Bool, allowCloud: Bool = true, progress: @escaping @Sendable (MeetingTranscriptionProgress) -> Void) async throws -> URL {
         guard var marker = MeetingSessionStore.readMarker(in: captureDirectory) else { throw MeetingEngineError.invalidFile }
         guard inFlight.insert(captureDirectory.lastPathComponent).inserted else { throw MeetingEngineError.busy }
         defer { inFlight.remove(captureDirectory.lastPathComponent) }
@@ -296,15 +306,53 @@ actor MeetingPostProcessor {
                 }
             }
             progress(MeetingTranscriptionProgress(fraction: 0, processedAudioSeconds: 0, totalAudioSeconds: audioSeconds, estimatedRemainingSeconds: nil))
-            try await engine.load()
+            let handoff = await liveUploader?.takeHandoff(sessionID: marker.sessionID)
             var lines: [MeetingAudioSource: [MeetingTranscriptBuilder.Line]] = [:]
             var languages = Set<String>()
             var voices = 0
             var archives: [String] = []
+            var usedSpeechModel = engine.speechModelName
+            var usedSpeakerModel: String? = nil
+            var transcriptionMode = "local"
+
             if !audibleTracks.isEmpty {
-                let recognized = try await engine.recognizeTracks(audibleTracks, meetingAudioSeconds: audioSeconds, progress: progress)
+                var recognized: [MeetingAudioSource: MeetingRecognition]? = nil
+                if allowCloud, let cloud = cloudProvider, cloud.isCloudEnabled {
+                    do {
+                        let cloudOutcome = try await transcribeViaCloud(
+                            cloud: cloud,
+                            localSessionID: marker.sessionID,
+                            tracks: audibleTracks,
+                            audioSeconds: audioSeconds,
+                            handoff: handoff,
+                            progress: progress
+                        )
+                        recognized = cloudOutcome.recognized
+                        usedSpeechModel = cloudOutcome.speechModel
+                        usedSpeakerModel = cloudOutcome.speakerModel
+                        transcriptionMode = "cloud"
+                        Self.log.notice("meeting_cloud_transcribe_ok session=\(marker.sessionID.uuidString, privacy: .public) model=\(usedSpeechModel, privacy: .public)")
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        if Task.isCancelled { throw CancellationError() }
+                        Self.log.error("meeting_cloud_fallback_to_local session=\(marker.sessionID.uuidString, privacy: .public) err=\(String(describing: type(of: error)), privacy: .public)")
+                        progress(MeetingTranscriptionProgress(fraction: 0, processedAudioSeconds: 0, totalAudioSeconds: audioSeconds, estimatedRemainingSeconds: nil))
+                    }
+                } else if let staleID = handoff?.serverSessionID, let cloud = cloudProvider {
+                    await cloud.deleteSession(serverSessionID: staleID)
+                }
+
+                if recognized == nil {
+                    try await engine.load()
+                    recognized = try await engine.recognizeTracks(audibleTracks, meetingAudioSeconds: audioSeconds, progress: progress)
+                    usedSpeechModel = engine.speechModelName
+                    usedSpeakerModel = engine.speakerModelName
+                    transcriptionMode = "local"
+                }
+
                 for track in audibleTracks {
-                    if let recognition = recognized[track.source] {
+                    if let recognition = recognized?[track.source] {
                         lines[track.source] = MeetingTranscriptBuilder.attribute(recognition.lines, turns: recognition.turns, source: track.source)
                         languages.formUnion(recognition.languages)
                         voices += Set(recognition.turns.map(\.speaker)).count
@@ -317,15 +365,23 @@ actor MeetingPostProcessor {
                     }
                 }
             } else {
+                if let staleID = handoff?.serverSessionID, let cloud = cloudProvider {
+                    await cloud.deleteSession(serverSessionID: staleID)
+                }
                 progress(MeetingTranscriptionProgress(fraction: 1, processedAudioSeconds: audioSeconds, totalAudioSeconds: audioSeconds, estimatedRemainingSeconds: 0))
             }
             try Task.checkCancellation()
             document.segments = MeetingTranscriptBuilder.segments(microphone: lines[.microphone] ?? [], system: lines[.system] ?? [])
             document.transcription = MeetingTranscriptionInfo(
-                speechModel: engine.speechModelName, speakerModel: voices > 0 ? engine.speakerModelName : nil,
-                languages: SpeechLanguagePolicy.filterLanguages(Array(languages)), audioSeconds: audioSeconds, processingSeconds: Date().timeIntervalSince(began),
-                speakerCount: Set(document.segments.compactMap(\.speaker)).count)
-            document.model = engine.speechModelName
+                speechModel: usedSpeechModel,
+                speakerModel: voices > 0 ? usedSpeakerModel : nil,
+                languages: SpeechLanguagePolicy.filterLanguages(Array(languages)),
+                audioSeconds: audioSeconds,
+                processingSeconds: Date().timeIntervalSince(began),
+                speakerCount: Set(document.segments.compactMap(\.speaker)).count,
+                mode: transcriptionMode
+            )
+            document.model = usedSpeechModel
             document.finishedAt = Date()
             document.recoveredChunkCount = 0
             document.audioFiles = archives.isEmpty ? nil : archives
@@ -404,4 +460,156 @@ actor MeetingPostProcessor {
     }
 
     func unload() async { await engine.unload() }
+
+    private struct CloudTranscriptionOutcome {
+        var recognized: [MeetingAudioSource: MeetingRecognition]
+        var speechModel: String
+        var speakerModel: String?
+    }
+
+    /// Uploads any remaining ADTS AAC audio for each audible track and runs ElevenLabs Scribe v2
+    /// diarized transcription in parallel across tracks. Always cleans up the server session.
+    private func transcribeViaCloud(
+        cloud: any MeetingCloudTranscribing,
+        localSessionID: UUID,
+        tracks: [(source: MeetingAudioSource, samples: [Float])],
+        audioSeconds: Double,
+        handoff: MeetingLiveUploadHandoff?,
+        progress: @escaping @Sendable (MeetingTranscriptionProgress) -> Void
+    ) async throws -> CloudTranscriptionOutcome {
+        // Only reuse the live-uploaded server session when every audible track that uploaded live
+        // stayed clean and contiguous; otherwise start a fresh session to avoid partial gaps.
+        let canReuseHandoff: Bool = {
+            guard let handoff, handoff.serverSessionID != nil else { return false }
+            return tracks.allSatisfy { track in
+                let st = handoff.tracks[track.source]
+                let uploaded = st?.uploadedChunks ?? 0
+                if uploaded == 0 { return true }
+                return st?.isClean == true && (st?.uploadedSampleCount ?? 0) <= track.samples.count
+            }
+        }()
+
+        let serverSessionID: String
+        if canReuseHandoff, let existingID = handoff?.serverSessionID {
+            serverSessionID = existingID
+        } else {
+            if let staleID = handoff?.serverSessionID {
+                await cloud.deleteSession(serverSessionID: staleID)
+            }
+            serverSessionID = try await cloud.createSession(localSessionID: localSessionID)
+        }
+
+        // Upload remaining audio per track (only the tail if live upload covered earlier batches).
+        let totalTracks = Double(tracks.count)
+        for (idx, track) in tracks.enumerated() {
+            try Task.checkCancellation()
+            let existingState = canReuseHandoff ? handoff?.tracks[track.source] : nil
+            let startSample = existingState?.isClean == true ? (existingState?.uploadedSampleCount ?? 0) : 0
+            var nextChunkIndex = existingState?.isClean == true ? (existingState?.uploadedChunks ?? 0) : 0
+            let remainingSamples: [Float] = startSample < track.samples.count
+                ? (startSample == 0 ? track.samples : Array(track.samples[startSample...]))
+                : []
+
+            if !remainingSamples.isEmpty {
+                let adts = try await Task.detached { try MeetingADTSAudioEncoder.encode(remainingSamples) }.value
+                let slices = MeetingADTSAudioEncoder.splitADTS(adts)
+                for (sliceIdx, slice) in slices.enumerated() {
+                    try Task.checkCancellation()
+                    try await cloud.uploadChunk(
+                        serverSessionID: serverSessionID,
+                        source: track.source,
+                        chunkIndex: nextChunkIndex,
+                        data: slice,
+                        contentType: "audio/aac"
+                    )
+                    nextChunkIndex += 1
+                    let trackFrac = Double(sliceIdx + 1) / Double(max(1, slices.count))
+                    let uploadFraction = 0.05 + 0.25 * ((Double(idx) + trackFrac) / totalTracks)
+                    progress(MeetingTranscriptionProgress(
+                        fraction: uploadFraction,
+                        processedAudioSeconds: audioSeconds * uploadFraction,
+                        totalAudioSeconds: audioSeconds,
+                        estimatedRemainingSeconds: max(5, audioSeconds / 90.0)
+                    ))
+                }
+            }
+            guard nextChunkIndex > 0 else { throw MeetingEngineError.audioFormat }
+        }
+
+        progress(MeetingTranscriptionProgress(
+            fraction: 0.35,
+            processedAudioSeconds: audioSeconds * 0.35,
+            totalAudioSeconds: audioSeconds,
+            estimatedRemainingSeconds: max(8, audioSeconds / 110.0)
+        ))
+
+        // Transcribe microphone & system tracks in parallel via ElevenLabs Scribe v2.
+        var recognized: [MeetingAudioSource: MeetingRecognition] = [:]
+        var speechModel = "scribe_v2"
+        var hasDiarization = false
+        do {
+            try await withThrowingTaskGroup(of: (MeetingAudioSource, MeetingCloudTrackResult).self) { group in
+                for track in tracks {
+                    let duration = Double(track.samples.count) / MeetingAudioAssembler.sampleRate
+                    group.addTask {
+                        let result = try await cloud.transcribeTrack(
+                            serverSessionID: serverSessionID,
+                            source: track.source,
+                            durationSeconds: duration
+                        )
+                        return (track.source, result)
+                    }
+                }
+                var finishedCount = 0
+                for try await (source, result) in group {
+                    finishedCount += 1
+                    if !result.model.isEmpty { speechModel = result.model }
+                    var timedLines: [TimedText] = []
+                    var turns: [SpeakerTurn] = []
+                    for line in result.lines {
+                        let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { continue }
+                        timedLines.append(TimedText(
+                            startSeconds: line.startSeconds,
+                            endSeconds: max(line.startSeconds, line.endSeconds),
+                            text: trimmed,
+                            voice: line.speakerIndex
+                        ))
+                        if let speaker = line.speakerIndex {
+                            hasDiarization = true
+                            turns.append(SpeakerTurn(
+                                speaker: speaker,
+                                startSeconds: line.startSeconds,
+                                endSeconds: max(line.startSeconds, line.endSeconds)
+                            ))
+                        }
+                    }
+                    recognized[source] = MeetingRecognition(lines: timedLines, turns: turns, languages: result.languages)
+                    let frac = 0.35 + 0.60 * (Double(finishedCount) / totalTracks)
+                    progress(MeetingTranscriptionProgress(
+                        fraction: frac,
+                        processedAudioSeconds: audioSeconds * frac,
+                        totalAudioSeconds: audioSeconds,
+                        estimatedRemainingSeconds: finishedCount == tracks.count ? 0 : 5
+                    ))
+                }
+            }
+            await cloud.deleteSession(serverSessionID: serverSessionID)
+        } catch {
+            await cloud.deleteSession(serverSessionID: serverSessionID)
+            throw error
+        }
+
+        progress(MeetingTranscriptionProgress(
+            fraction: 1,
+            processedAudioSeconds: audioSeconds,
+            totalAudioSeconds: audioSeconds,
+            estimatedRemainingSeconds: 0
+        ))
+        return CloudTranscriptionOutcome(
+            recognized: recognized,
+            speechModel: speechModel,
+            speakerModel: hasDiarization ? "scribe_v2_diarize" : nil
+        )
+    }
 }

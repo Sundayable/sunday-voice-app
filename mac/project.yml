@@ -48,6 +48,36 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
         SWIFT_EMIT_LOC_STRINGS: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    postBuildScripts:
+      - name: Embed Cohere MLX Helper (arm64)
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          STAGE="${SRCROOT}/../build/cohere-mlx-stage"
+          BIN="${STAGE}/SundayVoiceCohereMLX"
+          BUNDLE="${STAGE}/mlx-swift_Cmlx.bundle"
+          if [ -x "$BIN" ] && [ -d "$BUNDLE" ]; then
+            DEST_MACOS="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/MacOS"
+            DEST_RES="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Resources"
+            mkdir -p "$DEST_MACOS" "$DEST_RES"
+            cp -f "$BIN" "${DEST_MACOS}/SundayVoiceCohereMLX"
+            chmod 755 "${DEST_MACOS}/SundayVoiceCohereMLX"
+            rm -rf "${DEST_RES}/mlx-swift_Cmlx.bundle"
+            cp -R "$BUNDLE" "${DEST_RES}/mlx-swift_Cmlx.bundle"
+            SIGN_ID="${EXPANDED_CODE_SIGN_IDENTITY:-}"
+            if [ -n "$SIGN_ID" ] && [ "$SIGN_ID" != "-" ]; then
+              SIGN_ARGS=(--force --sign "$SIGN_ID")
+              if [ "${ENABLE_HARDENED_RUNTIME:-NO}" = "YES" ]; then
+                SIGN_ARGS+=(--options runtime)
+              fi
+              if [ "${CONFIGURATION:-Debug}" = "Release" ]; then
+                SIGN_ARGS+=(--timestamp)
+              else
+                SIGN_ARGS+=(--timestamp=none)
+              fi
+              codesign "${SIGN_ARGS[@]}" "${DEST_MACOS}/SundayVoiceCohereMLX"
+            fi
+          fi
   SundayVoiceTests:
     type: bundle.unit-test
     platform: macOS
